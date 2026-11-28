@@ -1805,6 +1805,13 @@ ${mutationDirective}
         hubMatchedBlock,
         failedCapsules: recentFailedCapsules,
         hubLessons,
+        // StagnationGuard verdict (cycle #0105). The verdict is computed above
+        // and stored in the run state, but it never reached the Hand: for a
+        // "redundant-asset" verdict the signal array is deliberately left
+        // untouched (propagateStagnationSignal only fires on stalled:true),
+        // so the PROMPT is the channel that tells the Hand the matched asset
+        // is already landed. Selector semantics are NOT changed here.
+        stagnationVerdict,
       });
 
   // Optional: emit a compact thought process block for wrappers (noise-controlled).

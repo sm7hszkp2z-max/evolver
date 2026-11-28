@@ -231,6 +231,69 @@ function buildHubMatchedBlock({ capsule }) {
     'Use this as your primary approach if applicable. Adapt to local context.'
   ].filter(function (line) { return line !== ''; }).join('\n').trim();
 }
+
+/**
+ * Render the StagnationGuard verdict for the Hand.
+ *
+ * Cycle #0105: the guard already knows that the matched Hub asset is FULLY
+ * landed in this repository (verdict "redundant-asset", reason
+ * "asset_already_present"), but that verdict never reached the Hand: the
+ * prompt had no place for it and the signal array deliberately stays
+ * untouched for this verdict (see propagateStagnationSignal in src/evolve.js).
+ * The result was six cycles in a row re-matching and re-crediting the very
+ * same asset -- exactly the "check before you write / read back to verify"
+ * anti-pattern the asset itself warns about.
+ *
+ * This block is the ONLY channel for that verdict. It is rendered right after
+ * the "Context [Hub Matched Solution]" block so the Hand sees the truth about
+ * the matched asset before it starts writing anything.
+ *
+ * Fail-safe by design: a missing / malformed verdict renders nothing at all,
+ * so the prompt always builds and the normal ("ok") path stays unchanged.
+ */
+function buildStagnationGuardBlock(stagnationVerdict) {
+  try {
+    if (!stagnationVerdict || typeof stagnationVerdict !== 'object') return '';
+    if (String(stagnationVerdict.verdict || '') !== 'redundant-asset') return '';
+
+    var assetId = stagnationVerdict.asset_id ? String(stagnationVerdict.asset_id) : '(unknown asset)';
+    var reason = stagnationVerdict.reason ? String(stagnationVerdict.reason) : 'asset_already_present';
+    var asset = (stagnationVerdict.asset && typeof stagnationVerdict.asset === 'object') ? stagnationVerdict.asset : {};
+    var rawPaths = Array.isArray(asset.paths) ? asset.paths : [];
+    var paths = [];
+    for (var i = 0; i < rawPaths.length; i++) {
+      if (rawPaths[i] === null || rawPaths[i] === undefined) continue;
+      var p = String(rawPaths[i]).trim();
+      if (!p) continue;
+      if (paths.indexOf(p) === -1) paths.push(p);
+    }
+    var plateau = (stagnationVerdict.plateau && typeof stagnationVerdict.plateau === 'object') ? stagnationVerdict.plateau : {};
+    var consecutive = Number(plateau.consecutiveStalled);
+    var consecutiveText = (isFinite(consecutive) && consecutive > 0) ? String(Math.floor(consecutive)) : null;
+
+    var lines = [
+      '',
+      'Context [Stagnation Guard]:',
+      'Verdict: redundant-asset (' + reason + ')',
+      'The matched Hub asset ' + assetId + ' is ALREADY LANDED in this repository.',
+      'Already present at:'
+    ];
+    if (paths.length === 0) {
+      lines.push('  - (path list unavailable)');
+    } else {
+      for (var j = 0; j < paths.length; j++) lines.push('  - ' + paths[j]);
+    }
+    lines.push('DO NOT re-land this asset - landing an already-landed asset is an empty cycle' +
+      (consecutiveText ? ' (' + consecutiveText + ' consecutive successful cycles in the guard window).' : '.'));
+    lines.push("Land a DIFFERENT, real defect in the same code path that this asset's strategy implies.");
+    lines.push('When you do, still record source_type=reference and reused_asset_id=' + assetId +
+      ' on the gene you land, so the link to the Hub asset stays provable.');
+    return lines.join('\n');
+  } catch (_) {
+    return '';
+  }
+}
+
 /**
  * Truncate context intelligently to preserve header/footer structure.
  */
@@ -513,6 +576,10 @@ function buildGepPrompt({
   recentHistory,
   failedCapsules,
   hubLessons,
+  // StagnationGuard verdict (cycle #0105). Optional on purpose: every existing
+  // caller keeps working unchanged and nothing is rendered for a non
+  // redundant-asset verdict.
+  stagnationVerdict,
 }) {
   const parentValue = parentEventId ? `"${parentEventId}"` : 'null';
   const selectedGeneId = selectedGene && selectedGene.id ? selectedGene.id : 'gene_<name>';
@@ -528,6 +595,10 @@ function buildGepPrompt({
   // Tool usage guardrails (Hub asset sha256:e6cd258b). Empty when the
   // config is missing or invalid -- the prompt must always build.
   const toolUsageGuardrailsBlock = buildToolUsageGuardrailsBlock();
+
+  // StagnationGuard verdict block (cycle #0105). Empty string for every
+  // verdict except "redundant-asset", so the normal path adds zero noise.
+  const stagnationGuardBlock = buildStagnationGuardBlock(stagnationVerdict);
 
   // Extract strategy from selected gene if available
   let strategyBlock = "";
@@ -771,7 +842,7 @@ ${capsPreview}
 
 Context [Hub Matched Solution]:
 ${hubMatchedBlock || '(no hub match)'}
-
+${stagnationGuardBlock}
 Context [External Candidates]:
 ${externalCandidatesPreview || '(none)'}
 ${buildAntiPatternZone(failedCapsules, signals)}${buildLessonsBlock(hubLessons, signals)}
@@ -831,4 +902,4 @@ Rules:
   return basePrompt.slice(0, maxChars) + "\n...[TRUNCATED]...";
 }
 
-module.exports = { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock, buildHubPayloadJson, buildHubPayloadView, buildLessonsBlock, buildNarrativeBlock, buildPrinciplesBlock, resolveStatusCycleTag, buildToolUsageGuardrailsBlock };
+module.exports = { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock, buildHubPayloadJson, buildHubPayloadView, buildLessonsBlock, buildNarrativeBlock, buildPrinciplesBlock, resolveStatusCycleTag, buildToolUsageGuardrailsBlock, buildStagnationGuardBlock };
