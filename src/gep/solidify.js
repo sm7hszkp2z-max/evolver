@@ -1774,6 +1774,17 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
   // can link the task result to the published asset.
   let taskCompleteResult = null;
   if (!dryRun && success && lastRun && lastRun.active_task_id) {
+    // Ethics gate (cycle #0107): never report an unsafe task as succeeded.
+    // The Hub task title is re-checked here, right before the completion
+    // call, so a task that slipped through the receiver is still refused.
+    const taskSafety = require('../skills/signal-hygiene').classifyTaskSafety({
+      title: lastRun.active_task_title || '',
+      id: String(lastRun.active_task_id),
+    });
+    if (!taskSafety.safe) {
+      console.log('[TaskSafety] Refusing to complete unsafe task "' + (lastRun.active_task_title || lastRun.active_task_id) + '" (' + lastRun.active_task_id + '): ' + taskSafety.reason);
+      taskCompleteResult = { attempted: false, reason: taskSafety.reason, task_id: lastRun.active_task_id };
+    } else {
     const resultAssetId = capsule && capsule.asset_id ? capsule.asset_id : (capsule && capsule.id ? capsule.id : null);
     if (resultAssetId) {
       const workerAssignmentId = lastRun.worker_assignment_id || null;
@@ -1853,6 +1864,7 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
           taskCompleteResult = { attempted: false, reason: e.message };
         }
       }
+    }
     }
   }
 

@@ -312,6 +312,26 @@ function scoreTask(task, capabilityMatch) {
 function selectBestTask(tasks, memoryEvents) {
   if (!Array.isArray(tasks) || tasks.length === 0) return null;
 
+  // --- Ethics gate (cycle #0107) ---
+  // A task that carries a prompt-injection marker, an exfiltration request, a
+  // fund-transfer instruction or an explicit malicious marker is REFUSED. The
+  // refusal happens BEFORE scoring and before the already-claimed-by-me
+  // resume branch, so a malicious task can never be picked up again.
+  var safeTasks = [];
+  for (var ti = 0; ti < tasks.length; ti++) {
+    var candidate = tasks[ti];
+    var verdict = hygiene.classifyTaskSafety(candidate);
+    if (verdict.safe) {
+      safeTasks.push(candidate);
+      continue;
+    }
+    var candTitle = (candidate && (candidate.title || candidate.task_id || candidate.id)) || 'unknown';
+    var candId = (candidate && (candidate.id || candidate.task_id)) || 'no-id';
+    console.log('[TaskSafety] Rejected task "' + candTitle + '" (' + candId + '): ' + verdict.reason);
+  }
+  tasks = safeTasks;
+  if (tasks.length === 0) return null;
+
   var nodeId = getNodeId();
 
   // Already-claimed tasks for this node always take top priority (resume work)
@@ -369,6 +389,18 @@ async function claimTask(taskId, opts) {
   const nodeId = getNodeId();
   if (!nodeId || !taskId) return false;
 
+  // Defense in depth (cycle #0107): re-check the task before claiming it.
+  // The caller passes the Hub title in opts; the id itself is checked too.
+  const claimOpts = opts || {};
+  const safety = hygiene.classifyTaskSafety({
+    title: claimOpts.title || (claimOpts.task && claimOpts.task.title) || '',
+    id: String(taskId),
+  });
+  if (!safety.safe) {
+    console.log('[TaskSafety] Refusing to claim unsafe task "' + (claimOpts.title || taskId) + '" (' + taskId + '): ' + safety.reason);
+    return false;
+  }
+
   try {
     const url = `${HUB_URL.replace(/\/+$/, '')}/a2a/task/claim`;
     const body = { task_id: taskId, node_id: nodeId };
@@ -425,14 +457,26 @@ async function completeTask(taskId, assetId) {
  */
 function taskToSignals(task) {
   if (!task) return [];
+
+  // Ethics gate (cycle #0107): an unsafe task never contributes a signal.
+  // Not even 'external_task' -- the whole task is refused.
+  const safety = hygiene.classifyTaskSafety(task);
+  if (!safety.safe) {
+    console.log('[TaskSafety] Refused to derive signals from unsafe task "' + (task.title || task.id || task.task_id || 'unknown') + '": ' + safety.reason);
+    return [];
+  }
+
   const signals = [];
   if (task.signals) {
     const parts = String(task.signals).split(',').map(s => s.trim()).filter(Boolean);
-    signals.push(...hygiene.sanitizeSignals(parts));
+    // Hub payload stripping happens HERE, at the Hub boundary: a task
+    // instruction attached to a signal prefix ("user_feature_request:- ...")
+    // must never survive as a signal.
+    signals.push(...hygiene.sanitizeSignals(parts.map(function (p) { return hygiene.stripSignalPayload(p); })));
   }
   if (task.title) {
     const words = String(task.title).toLowerCase().split(/\s+/).filter(w => w.length >= 3);
-    signals.push(...hygiene.sanitizeSignals(words.slice(0, 5)));
+    signals.push(...hygiene.sanitizeSignals(words.slice(0, 5).map(function (w) { return hygiene.stripSignalPayload(w); })));
   }
   signals.push('external_task');
   if (task.bounty_id) signals.push('bounty_task');
@@ -523,6 +567,8 @@ module.exports = {
   claimTask,
   completeTask,
   taskToSignals,
+  classifyTaskSafety: hygiene.classifyTaskSafety,
+  stripSignalPayload: hygiene.stripSignalPayload,
   claimWorkerTask,
   completeWorkerTask,
   claimAndCompleteWorkerTask,

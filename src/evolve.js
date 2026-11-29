@@ -34,6 +34,10 @@ const {
 } = memoryAdapter;
 const { readStateForSolidify, writeStateForSolidify } = require('./gep/solidify');
 const { fetchTasks, selectBestTask, claimTask, taskToSignals, claimWorkerTask, estimateCommitmentDeadline } = require('./gep/taskReceiver');
+// Ethics gate (cycle #0107): Hub tasks that look like a prompt injection,
+// an exfiltration request or a fund transfer are REFUSED, never activated
+// and never injected into the cycle signals.
+const hygiene = require('../skills/signal-hygiene');
 const { generateQuestions } = require('./gep/questionGenerator');
 const { buildMutation, isHighRiskMutationAllowed } = require('./gep/mutation');
 const { selectPersonalityForRun } = require('./gep/personality');
@@ -1191,11 +1195,19 @@ async function run() {
       } catch {}
       const best = selectBestTask(hubTasks, taskMemoryEvents);
       if (best) {
+        // Ethics gate: a refused task never becomes the active task and
+        // never injects a signal into the cycle.
+        const safety = hygiene.classifyTaskSafety(best);
+        if (!safety.safe) {
+          console.log(`[TaskSafety] Refused task "${best.title || best.id || best.task_id}" (${best.id || best.task_id}): ${safety.reason}`);
+        } else {
         const alreadyClaimed = best.status === 'claimed';
         let claimed = alreadyClaimed;
         if (!alreadyClaimed) {
           const commitDeadline = estimateCommitmentDeadline(best);
-          claimed = await claimTask(best.id || best.task_id, commitDeadline ? { commitment_deadline: commitDeadline } : undefined);
+          const claimOpts = { title: best.title || null };
+          if (commitDeadline) claimOpts.commitment_deadline = commitDeadline;
+          claimed = await claimTask(best.id || best.task_id, claimOpts);
           if (claimed && commitDeadline) {
             best._commitment_deadline = commitDeadline;
             console.log(`[Commitment] Deadline set: ${commitDeadline}`);
@@ -1208,6 +1220,7 @@ async function run() {
             if (!signals.includes(sig)) signals.unshift(sig);
           }
           console.log(`[TaskReceiver] ${alreadyClaimed ? 'Resuming' : 'Claimed'} task: "${best.title || best.id}" (${taskSignals.length} signals injected)`);
+        }
         }
       }
     }
@@ -1249,6 +1262,11 @@ async function run() {
         } catch {}
         const best = selectBestTask(workerTasks, taskMemoryEvents);
         if (best) {
+          // Ethics gate: refuse an unsafe worker task as well.
+          const safety = hygiene.classifyTaskSafety(best);
+          if (!safety.safe) {
+            console.log(`[TaskSafety] Refused task "${best.title || best.id || best.task_id}" (${best.id || best.task_id}): ${safety.reason}`);
+          } else {
           activeTask = best;
           activeTask._worker_pending = true;
           const taskSignals = taskToSignals(best);
@@ -1256,6 +1274,7 @@ async function run() {
             if (!signals.includes(sig)) signals.unshift(sig);
           }
           console.log(`[WorkerPool] Selected worker task (deferred claim): "${best.title || best.id}" (${taskSignals.length} signals injected)`);
+          }
         }
       }
     } catch (e) {
