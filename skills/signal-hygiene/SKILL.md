@@ -187,6 +187,53 @@ so a single stale toolResult quoted by a previous turn used to fire
 never leave the repair gene while the stagnation guard reported a plateau - a
 self-feeding loop, because every cycle re-mined its own history.
 
+### `classifyProtocolDrift(lines) -> verdict`
+
+Decides whether the corpus carries a **live protocol-payload violation** or
+merely prose / a protocol **definition**. This is the single source of truth
+for the coarse `protocol_drift` tag in `src/gep/signals.js`.
+
+```js
+var hygiene = require('../../skills/signal-hygiene');
+
+hygiene.classifyProtocolDrift(['{"type": "Mutation", "id": "mut_undefined"}']);
+// -> { live: true, direct: true, quoted: false,
+//      line: '{"type": "Mutation", "id": "mut_undefined"}',
+//      lines: [...], reason: 'undefined_mutation_id' }
+
+hygiene.classifyProtocolDrift(['Prompt file: .../gep_prompt_*.txt']);
+// -> { live: false, direct: false, quoted: false,
+//      line: null, lines: [], reason: 'no_protocol_drift_evidence' }
+```
+
+Rules, per line / per payload:
+
+1. a **direct** violation is live evidence:
+   - an undefined mutation id (`"id": "mut_undefined"`),
+   - a hallucinated object type (`"type": "Logic"`),
+   - a GEP payload object that misses a mandatory field (a `Mutation`
+     without `category` / `trigger_signals`, an `EvolutionEvent` without
+     `intent` / `signals`),
+   - a `Mutation` / `EvolutionEvent` wrapped in a markdown code fence
+     (the protocol demands RAW JSON, never a fenced block);
+2. a **definition** is quoted text, never live evidence: the protocol
+   template, a complete `Mutation` / `EvolutionEvent` object, a
+   "common failure patterns" bullet list, a `Gene` / `Capsule` preview;
+3. prose that merely mentions "prompt" (`gep_prompt_*.txt`,
+   "Prompt file: ...", "prompt assembly", "the GEP prompt contains") is
+   not evidence at all.
+
+Verdict fields: `live`, `direct`, `quoted`, `line` (first live line),
+`lines` (all live lines), `reason`.
+
+Why it matters: the corpus holds the agent's own memory and transcript, and
+MEMORY.md documents the `gep_prompt_*.txt` file pattern - the old substring
+test (`lower.includes('prompt') && !lower.includes('evolutionevent')`) fired
+on **every** cycle, and its second half silenced the signal globally, so a
+real violation could be hidden behind an unrelated word. The signal had no
+provenance, and the cycle kept re-mining its own history - the same
+self-feeding loop that cycle #0098 fixed for `log_error`.
+
 ## Self-test
 
 ```bash

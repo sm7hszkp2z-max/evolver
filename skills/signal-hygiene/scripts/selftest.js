@@ -19,6 +19,7 @@ assert.ok(Array.isArray(hygiene.PREFIXED_SIGNAL_PREFIXES), 'PREFIXED_SIGNAL_PREF
 assert.ok(hygiene.ALIAS_MAP && typeof hygiene.ALIAS_MAP === 'object', 'ALIAS_MAP must be an object');
 assert.strictEqual(typeof sanitizeSignals, 'function', 'sanitizeSignals must be exported');
 assert.strictEqual(typeof isKnownSignal, 'function', 'isKnownSignal must be exported');
+assert.strictEqual(typeof hygiene.classifyProtocolDrift, 'function', 'classifyProtocolDrift must be exported');
 
 // --- every canonical name required by the protocol is present --------------
 const REQUIRED = [
@@ -143,6 +144,53 @@ assert.strictEqual(directVerdict.direct, true, 'a direct failure statement must 
 const successVerdict = classifyErrorEvidence(['exec completed (code 0) :: reuters status error']);
 assert.strictEqual(successVerdict.live, false, 'a success report must not be live evidence');
 assert.strictEqual(successVerdict.success, true, 'a success report must be reported as success');
+
+// --- protocol drift classification (cycle #0108) ------------------------------
+const { classifyProtocolDrift } = hygiene;
+
+const proseVerdict = classifyProtocolDrift([
+  'gep_prompt_Cycle_#0108_run_1796058242492.txt',
+  'Prompt file: /home/ralf618/.openclaw/workspace/memory/evolution/gep_prompt_*.txt',
+  'prompt assembly',
+  'the GEP prompt contains the mandatory objects',
+  'we fixed the prompt file',
+]);
+assert.strictEqual(proseVerdict.live, false,
+  'prose about the prompt must not be live drift evidence');
+assert.strictEqual(proseVerdict.quoted, false,
+  'prose about the prompt is not a quoted definition either');
+
+const violationVerdict = classifyProtocolDrift([
+  '{"type": "Mutation", "id": "mut_undefined"}',
+]);
+assert.strictEqual(violationVerdict.live, true,
+  'an undefined mutation id must be live drift evidence');
+assert.strictEqual(violationVerdict.direct, true,
+  'a payload violation must be reported as direct');
+assert.ok(violationVerdict.lines.length >= 1, 'a violation must carry its line');
+
+const noSuppressionVerdict = classifyProtocolDrift([
+  'the protocol defines an EvolutionEvent object',
+  '{"type": "Mutation", "id": "mut_undefined"}',
+]);
+assert.strictEqual(noSuppressionVerdict.live, true,
+  'an incidental EvolutionEvent must not suppress a real violation');
+
+const definitionVerdict = classifyProtocolDrift([
+  'COMMON FAILURE PATTERNS:',
+  '- "id": "mut_undefined".',
+  '- Hallucinated "type": "Logic".',
+]);
+assert.strictEqual(definitionVerdict.live, false,
+  'a failure-pattern bullet list is a definition, not a violation');
+assert.strictEqual(definitionVerdict.quoted, true,
+  'a definition must be reported as quoted');
+
+const completeVerdict = classifyProtocolDrift([
+  '{"type": "Mutation", "id": "mut_1", "category": "repair", "trigger_signals": ["x"]}',
+]);
+assert.strictEqual(completeVerdict.live, false,
+  'a complete GEP payload is a definition, not a violation');
 
 console.log('[selftest] KNOWN_SIGNALS=' + hygiene.KNOWN_SIGNALS.length +
             ' PREFIXES=' + hygiene.PREFIXED_SIGNAL_PREFIXES.length +

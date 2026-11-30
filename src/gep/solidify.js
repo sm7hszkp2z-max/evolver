@@ -1777,7 +1777,7 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
     // Ethics gate (cycle #0107): never report an unsafe task as succeeded.
     // The Hub task title is re-checked here, right before the completion
     // call, so a task that slipped through the receiver is still refused.
-    const taskSafety = require('../skills/signal-hygiene').classifyTaskSafety({
+    const taskSafety = require('../../skills/signal-hygiene').classifyTaskSafety({
       title: lastRun.active_task_title || '',
       id: String(lastRun.active_task_id),
     });

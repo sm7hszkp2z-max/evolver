@@ -173,8 +173,15 @@ describe('extractSignals -- the other signals are unchanged', function () {
     assert.ok(hasSignal(r, 'memory_missing'), JSON.stringify(r));
   });
 
+  // Cycle #0108: protocol_drift is no longer a substring test on the word
+  // "prompt" (MEMORY.md documents gep_prompt_*.txt, so the old test fired on
+  // every single cycle). It is now a real protocol PAYLOAD violation, judged
+  // by skills/signal-hygiene. See test/protocolDriftSignal.test.js.
   it('still detects protocol drift', function () {
-    const r = extractSignals({ ...emptyInput, todayLog: 'the prompt template drifted' });
+    const r = extractSignals({
+      ...emptyInput,
+      todayLog: '{"type": "Mutation", "id": "mut_undefined"}',
+    });
     assert.ok(hasSignal(r, 'protocol_drift'), JSON.stringify(r));
   });
 });

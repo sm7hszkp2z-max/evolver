@@ -351,7 +351,20 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
   if (lower.includes('path.resolve(__dirname, \'../../../')) signals.push('path_outside_workspace');
 
   // Protocol-specific drift signals
-  if (lower.includes('prompt') && !lower.includes('evolutionevent')) signals.push('protocol_drift');
+  //
+  // The corpus-wide substring test that used to live here
+  //   (lower.includes('prompt') && !lower.includes('evolutionevent'))
+  // fired on EVERY cycle: MEMORY.md documents the `gep_prompt_*.txt` file
+  // pattern, so the word "prompt" is always in the corpus, and the second
+  // half of the test silenced the signal GLOBALLY - one incidental
+  // "EvolutionEvent" anywhere hid a real violation elsewhere. The signal
+  // had no provenance at all.
+  //
+  // The classifier decides whether an actual protocol payload violation is
+  // present; the coarse tag comes from that single verdict, so the tag can
+  // never disagree with the evidence behind it.
+  var driftVerdict = hygiene.classifyProtocolDrift(corpusLines);
+  if (driftVerdict.live) signals.push('protocol_drift');
 
   // --- Recurring error detection (robustness signals) ---
   // Count repeated identical errors -- these indicate systemic issues that need automated fixes

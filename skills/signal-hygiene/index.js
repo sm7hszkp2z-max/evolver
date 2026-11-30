@@ -639,6 +639,367 @@ function stripSignalPayload(token) {
   return t;
 }
 
+// ---------------------------------------------------------------------------
+// Protocol drift classification (cycle #0108)
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS
+// ---------------
+// src/gep/signals.js used to derive `protocol_drift` with ONE substring test
+// applied to the WHOLE signal corpus:
+//
+//   if (lower.includes('prompt') && !lower.includes('evolutionevent'))
+//
+// The corpus is the session transcript + today's log + MEMORY.md + USER.md +
+// the integration report. MEMORY.md documents the file pattern
+// `gep_prompt_*.txt`, so the test fired on EVERY cycle, deterministically,
+// and the cycle kept re-detecting its own history - the same self-feeding
+// loop that cycle #0098 fixed for `log_error`. 126 memory_graph rows carry
+// the phantom signal.
+//
+// The second half of the test was worse than useless: it made the signal
+// GLOBAL. One incidental "EvolutionEvent" anywhere in the corpus silenced the
+// signal everywhere, so a real protocol violation could be hidden behind an
+// unrelated word. The signal had no provenance at all.
+//
+// The question the protocol actually asks is: "did the agent emit an INVALID
+// GEP payload?". This module answers it:
+//
+//   * a DIRECT violation is live evidence:
+//       - an undefined mutation id ("id": "mut_undefined"),
+//       - a hallucinated object type ("type": "Logic"),
+//       - a GEP payload object that misses a mandatory field
+//         (a Mutation without category / trigger_signals, an EvolutionEvent
+//         without intent / signals),
+//       - a Mutation / EvolutionEvent wrapped in a markdown code fence
+//         (the protocol demands RAW JSON, never a fenced block);
+//   * a DEFINITION is quoted text, never live evidence: the protocol
+//     template, a complete Mutation/EvolutionEvent object, a "common failure
+//     patterns" bullet list, a Gene/Capsule preview;
+//   * prose that merely mentions "prompt" (file names, "Prompt file: ...",
+//     "prompt assembly", "the GEP prompt contains") is not evidence at all.
+//
+// The verdict is the single source of truth for the coarse `protocol_drift`
+// tag, so the tag can never disagree with the evidence behind it.
+// ---------------------------------------------------------------------------
+
+// The five mandatory GEP evolution objects (src/gep/prompt.js).
+var GEP_OBJECT_TYPES = ['Mutation', 'PersonalityState', 'EvolutionEvent', 'Gene', 'Capsule'];
+
+// The objects the agent has to emit as RAW JSON. Wrapping them in a
+// markdown code fence is a protocol violation.
+var GEP_RAW_JSON_TYPES = ['Mutation', 'EvolutionEvent'];
+
+// Core mandatory fields. Only the fields that make a payload unusable are
+// listed: a Mutation without category / trigger_signals cannot be executed,
+// an EvolutionEvent without intent / signals cannot be replayed. Gene,
+// Capsule and PersonalityState have several legitimate shapes in the asset
+// stores (a Hub asset carries extra fields, a preview carries fewer), so
+// they are never judged by field completeness.
+var GEP_CORE_FIELDS = {
+  Mutation: ['category', 'trigger_signals'],
+  EvolutionEvent: ['intent', 'signals'],
+};
+
+// Capitalized "type" values that are NOT a protocol violation. The corpus
+// carries a lot of machine-generated JSON (tool results, memory graph
+// events, OpenClaw envelopes); only an unknown capitalized type that is not
+// one of these can be a hallucinated GEP object type.
+var BENIGN_TYPE_VALUES = [
+  'ToolResult', 'ToolUse', 'ToolCall', 'Tool', 'Text', 'Image', 'Error',
+  'Warning', 'Info', 'Object', 'String', 'Number', 'Boolean', 'Array',
+  'Null', 'Function', 'Message', 'User', 'Assistant', 'System', 'Event',
+  'Task', 'Result', 'Response', 'Request', 'Payload', 'Content',
+  'TextContent', 'ImageContent', 'Summary', 'Diff', 'Command', 'File',
+  'Directory', 'Note', 'Entry', 'Record', 'Buffer', 'Stream', 'Date',
+  'Regex', 'Url', 'Uri', 'Http', 'Json', 'Xml', 'Yaml', 'Toml', 'Csv',
+  'Markdown', 'MemoryGraphEvent', 'MemoryGraphHypothesis',
+  'MemoryGraphAttempt', 'MemoryGraphOutcome', 'Hypothesis', 'Attempt',
+  'Outcome', 'Evidence', 'Action', 'Context', 'Config', 'Setting',
+  'Settings', 'Status', 'State', 'Delta', 'Patch', 'Commit', 'Branch',
+  'Repo', 'Repository', 'Issue', 'PullRequest', 'Review', 'Comment',
+  'Workflow', 'Job', 'Cron', 'Schedule', 'Signal', 'Capability',
+  'Opportunity', 'Skill', 'GeneAsset', 'CapsuleAsset',
+];
+
+// A line that merely DOCUMENTS the protocol (a bullet list of failure
+// patterns, a template block, an example) is quoted text, never a violation.
+var DEFINITION_MARKER_RE = /(common failure patterns?|failure patterns?|protocol failure|must not|never wrap|forbidden|must be first|output exactly|for example|e\.g\.|例如|不要|禁止)/i;
+
+// A list item ("- ...", "1. ...") is prose, not a payload.
+var LIST_ITEM_RE = /^\s*(?:[-*+>•]|\d+[.)])\s+/;
+
+// An indented line belongs to a template / embedded block.
+var INDENTED_RE = /^\s{2,}\S/;
+
+// An undefined mutation id - the canonical protocol violation.
+var MUT_UNDEFINED_RE = /\bmut_undefined\b/i;
+
+// A quoted "type" value.
+var TYPE_VALUE_RE = /"type"\s*:\s*"([^"]{1,60})"/;
+
+/**
+ * Extract every balanced {...} object from a text, in order.
+ *
+ * Braces inside strings are ignored, so a JSON payload containing a
+ * template placeholder does not break the scan. An unbalanced brace simply
+ * ends the current candidate - the scan continues after it.
+ *
+ * @param {string} text
+ * @returns {Array<{start:number, end:number, text:string}>}
+ */
+function extractBraceObjects(text) {
+  var out = [];
+  var s = String(text || '');
+  var n = s.length;
+  var i = 0;
+  while (i < n) {
+    var start = s.indexOf('{', i);
+    if (start === -1) break;
+    var depth = 0;
+    var inStr = false;
+    var esc = false;
+    var end = -1;
+    for (var j = start; j < n; j++) {
+      var ch = s.charAt(j);
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') { depth += 1; continue; }
+      if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { end = j; break; }
+      }
+    }
+    if (end === -1) { i = start + 1; continue; }
+    out.push({ start: start, end: end, text: s.slice(start, end + 1) });
+    i = end + 1;
+  }
+  return out;
+}
+
+/**
+ * Extract the markdown code fence blocks of a list of lines.
+ *
+ * Only a fence marker that starts a line counts - the protocol template
+ * mentions "like ```json ... ```" inside a sentence, which is prose and
+ * must not open a block.
+ *
+ * @param {string[]} lines
+ * @returns {Array<{start:number, end:number, text:string}>}
+ */
+function extractFenceBlocks(lines) {
+  var blocks = [];
+  var open = -1;
+  for (var i = 0; i < lines.length; i++) {
+    var t = String(lines[i] || '').trim();
+    if (/^(?:```|~~~)/.test(t)) {
+      if (open === -1) {
+        open = i;
+      } else {
+        blocks.push({ start: open, end: i, text: lines.slice(open + 1, i).join('\n') });
+        open = -1;
+      }
+    }
+  }
+  if (open !== -1) {
+    blocks.push({ start: open, end: lines.length - 1, text: lines.slice(open + 1).join('\n') });
+  }
+  return blocks;
+}
+
+/**
+ * Is this a hallucinated GEP object type?
+ *
+ * Only a capitalized, unknown type can be one: "Logic" is a hallucination,
+ * "error" or "toolresult" are not.
+ *
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isHallucinatedType(value) {
+  var v = String(value === null || value === undefined ? '' : value).trim();
+  if (!v) return false;
+  if (GEP_OBJECT_TYPES.indexOf(v) !== -1) return false;
+  if (BENIGN_TYPE_VALUES.indexOf(v) !== -1) return false;
+  return /^[A-Z][A-Za-z0-9_]*$/.test(v);
+}
+
+/**
+ * Is this line a protocol DEFINITION / example rather than a live violation?
+ *
+ * @param {string} line
+ * @returns {boolean}
+ */
+function isDefinitionLine(line) {
+  var s = String(line || '');
+  if (!s.trim()) return false;
+  if (LIST_ITEM_RE.test(s)) return true;
+  if (INDENTED_RE.test(s)) return true;
+  if (DEFINITION_MARKER_RE.test(s)) return true;
+  return false;
+}
+
+/**
+ * Classify the protocol drift evidence carried by a set of lines.
+ *
+ * The verdict is the single source of truth for the coarse
+ * `protocol_drift` tag in src/gep/signals.js, so the tag can never
+ * disagree with the evidence that produced it.
+ *
+ * @param {string[]|string} lines
+ * @returns {{live:boolean, direct:boolean, quoted:boolean, line:string|null,
+ *            lines:string[], reason:string}}
+ */
+function classifyProtocolDrift(lines) {
+  var list = Array.isArray(lines) ? lines : (typeof lines === 'string' ? lines.split('\n') : []);
+  var clean = [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] === null || list[i] === undefined) continue;
+    clean.push(String(list[i]));
+  }
+
+  var verdict = {
+    live: false,
+    direct: false,
+    quoted: false,
+    line: null,
+    lines: [],
+    reason: 'no_protocol_drift_evidence',
+  };
+
+  var evidence = [];   // { line, reason, kind }
+  var definitions = 0;
+
+  var text = clean.join('\n');
+  var lineStarts = [];
+  var offset = 0;
+  for (var li = 0; li < clean.length; li++) {
+    lineStarts.push(offset);
+    offset += clean[li].length + 1;
+  }
+
+  function lineIndexAt(pos) {
+    var idx = 0;
+    for (var k = 0; k < lineStarts.length; k++) {
+      if (lineStarts[k] <= pos) idx = k; else break;
+    }
+    return idx;
+  }
+
+  function addEvidence(lineIdx, reason, kind) {
+    var line = (clean[lineIdx] || '').trim();
+    evidence.push({ line: line, reason: reason, kind: kind });
+  }
+
+  // --- 1. payload objects ----------------------------------------------------
+  var objects = extractBraceObjects(text);
+  for (var o = 0; o < objects.length; o++) {
+    var obj = objects[o];
+    if (obj.text.length > 20000) continue;
+    var lineIdx = lineIndexAt(obj.start);
+    var parsed = null;
+    try {
+      parsed = JSON.parse(obj.text);
+    } catch (e) {
+      parsed = null;
+    }
+
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      // (a) an undefined mutation id - always a violation.
+      if (typeof parsed.id === 'string' && MUT_UNDEFINED_RE.test(parsed.id)) {
+        addEvidence(lineIdx, 'undefined_mutation_id', 'payload');
+        continue;
+      }
+      var type = typeof parsed.type === 'string' ? parsed.type.trim() : '';
+      if (type && GEP_OBJECT_TYPES.indexOf(type) !== -1) {
+        var required = GEP_CORE_FIELDS[type] || null;
+        var missing = [];
+        if (required) {
+          for (var r = 0; r < required.length; r++) {
+            if (!(required[r] in parsed)) missing.push(required[r]);
+          }
+        }
+        if (missing.length > 0) {
+          addEvidence(lineIdx, 'missing_mandatory_fields:' + type + ':' + missing.join('+'), 'payload');
+        } else {
+          // A complete GEP object is a DEFINITION / a well-formed payload.
+          definitions += 1;
+        }
+        continue;
+      }
+      if (type && isHallucinatedType(type)) {
+        addEvidence(lineIdx, 'hallucinated_type:' + type, 'payload');
+        continue;
+      }
+      // No type, no undefined id: nothing to judge.
+      continue;
+    }
+
+    // Unparseable object (a template with placeholders): only the hard
+    // violations are judged, a template must never fire.
+    if (MUT_UNDEFINED_RE.test(obj.text)) {
+      addEvidence(lineIdx, 'undefined_mutation_id', 'payload');
+      continue;
+    }
+    var typeMatch = TYPE_VALUE_RE.exec(obj.text);
+    if (typeMatch && isHallucinatedType(typeMatch[1])) {
+      addEvidence(lineIdx, 'hallucinated_type:' + typeMatch[1], 'payload');
+    }
+  }
+
+  // --- 2. markdown code fences around a Mutation / EvolutionEvent ----------
+  var fences = extractFenceBlocks(clean);
+  for (var f = 0; f < fences.length; f++) {
+    var fenceObjects = extractBraceObjects(fences[f].text);
+    for (var fo = 0; fo < fenceObjects.length; fo++) {
+      var fenceType = TYPE_VALUE_RE.exec(fenceObjects[fo].text);
+      if (fenceType && GEP_RAW_JSON_TYPES.indexOf(fenceType[1]) !== -1) {
+        addEvidence(fences[f].start, 'fenced_payload:' + fenceType[1], 'payload');
+        break;
+      }
+    }
+  }
+
+  // --- 3. free text violations ---------------------------------------------
+  for (var t = 0; t < clean.length; t++) {
+    var line = clean[t];
+    if (!line.trim()) continue;
+    if (MUT_UNDEFINED_RE.test(line)) {
+      if (isDefinitionLine(line)) { definitions += 1; continue; }
+      addEvidence(t, 'undefined_mutation_id', 'text');
+      continue;
+    }
+    var lineType = TYPE_VALUE_RE.exec(line);
+    if (lineType && isHallucinatedType(lineType[1])) {
+      if (isDefinitionLine(line)) { definitions += 1; continue; }
+      addEvidence(t, 'hallucinated_type:' + lineType[1], 'text');
+    }
+  }
+
+  // A definition / example seen anywhere is quoted text, never live evidence.
+  if (definitions > 0) verdict.quoted = true;
+
+  if (evidence.length > 0) {
+    verdict.live = true;
+    // Every live violation is a direct statement of a protocol breach.
+    verdict.direct = true;
+    verdict.reason = evidence[0].reason;
+    verdict.line = evidence[0].line;
+    for (var e = 0; e < evidence.length; e++) {
+      verdict.lines.push(evidence[e].line);
+    }
+    return verdict;
+  }
+
+  if (verdict.quoted) verdict.reason = 'quoted_definition_only';
+  return verdict;
+}
+
 module.exports = {
   KNOWN_SIGNALS: KNOWN_SIGNALS,
   KNOWN_SIGNAL_PATTERNS: KNOWN_SIGNAL_PATTERNS,
@@ -649,6 +1010,15 @@ module.exports = {
   resolveSignal: resolveSignal,
   normalizeToken: normalizeToken,
   classifyErrorEvidence: classifyErrorEvidence,
+  classifyProtocolDrift: classifyProtocolDrift,
+  isHallucinatedType: isHallucinatedType,
+  isDefinitionLine: isDefinitionLine,
+  extractBraceObjects: extractBraceObjects,
+  extractFenceBlocks: extractFenceBlocks,
+  GEP_OBJECT_TYPES: GEP_OBJECT_TYPES,
+  GEP_RAW_JSON_TYPES: GEP_RAW_JSON_TYPES,
+  GEP_CORE_FIELDS: GEP_CORE_FIELDS,
+  BENIGN_TYPE_VALUES: BENIGN_TYPE_VALUES,
   isQuotedArtifact: isQuotedArtifact,
   hasJsonPayload: hasJsonPayload,
   stripJsonPayload: stripJsonPayload,
