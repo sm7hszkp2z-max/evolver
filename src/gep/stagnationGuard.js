@@ -82,14 +82,26 @@ function varianceOf(values) {
 /**
  * Detect a stable-success plateau in the evolution history.
  *
- * Rule (adapted from the Hub asset): over the last N cycles (default 20), if
- * there are at least 5 cycles, EVERY cycle succeeded (no failed / rolled-back
- * solidify) and the variance of the per-cycle success metric (outcome.score)
- * is below 0.01, the system sits in a stable-success plateau.
+ * Rule (cycle #0110): the verdict is judged on the SUCCESSFUL TAIL of the
+ * window, not on the whole window. Over the last N cycles (default 20):
+ *
+ *   - fewer than minCycles (default 5) cycles at all -> 'not_enough_cycles'
+ *   - fewer than minCycles successful cycles in a row at the tail ->
+ *     'recent_failure' (the failure sits inside the last minCycles cycles)
+ *   - otherwise the TAIL (the last `consecutive` successful cycles) is
+ *     measured: the variance of the per-cycle success metric (outcome.score)
+ *     >= threshold (default 0.01) -> 'variance_above_threshold', below it ->
+ *     'stable_success_plateau'.
+ *
+ * Judging the whole window (the old behaviour) meant that ONE failed cycle
+ * anywhere in the last 20 cycles vetoed the verdict forever, so the guard
+ * could essentially never report a plateau.
  *
  * @param {Array} history  EvolutionEvent objects (oldest first).
  * @param {object} [opts]  { window, minCycles, varianceThreshold }
- * @returns {{stalled: boolean, reason: string, consecutiveStalled: number, variance: number, window: number}}
+ * @returns {{stalled: boolean, reason: string, consecutiveStalled: number,
+ *            variance: number|null, varianceComputed: boolean, window: number,
+ *            tail: number, failed: number}}
  */
 function detectPlateau(history, opts) {
   const o = opts || {};
@@ -104,8 +116,15 @@ function detectPlateau(history, opts) {
     stalled: false,
     reason: 'no_history',
     consecutiveStalled: 0,
-    variance: 0,
-    window: win.length
+    // A variance is only ever reported when it was MEASURED. Before cycle
+    // #0110 this field was initialised to 0 and printed as "variance=0.000000"
+    // even when nothing had been computed -- a placeholder that is
+    // indistinguishable from a real zero variance.
+    variance: null,
+    varianceComputed: false,
+    window: win.length,
+    tail: 0,
+    failed: 0
   };
   if (win.length === 0) return result;
 
@@ -117,19 +136,41 @@ function detectPlateau(history, opts) {
   }
   result.consecutiveStalled = consecutive;
 
+  // How many cycles inside the window did NOT succeed. Reported so a human
+  // can tell "the window is not all-success" and "the tail is a stable
+  // plateau" apart at a glance.
+  let failed = 0;
+  for (let i = 0; i < win.length; i++) {
+    if (!readOutcome(win[i]).success) failed += 1;
+  }
+  result.failed = failed;
+
   if (win.length < minCycles) {
     result.reason = 'not_enough_cycles';
     return result;
   }
-  if (consecutive < win.length) {
-    // At least one cycle in the window failed -> not a stable success plateau.
+  if (consecutive < minCycles) {
+    // The last minCycles cycles are not all successes -> the failure is
+    // genuinely recent, so this is not (yet) a stable-success plateau.
     result.reason = 'recent_failure';
     return result;
   }
 
+  // The TAIL is the successful run at the end of the window: the last
+  // `consecutive` events. ONLY the tail is measured.
+  //
+  // Why (cycle #0110): judging the whole window meant that ONE failed cycle
+  // anywhere in the last 20 cycles vetoed the verdict forever, so the guard
+  // could never report a plateau in practice. The real ledger had 19
+  // successes + 1 failure 9 cycles before the end -> verdict "ok /
+  // recent_failure" while the loop was in a stable plateau. An older failure
+  // says nothing about how the loop behaves RIGHT NOW.
+  const tail = win.slice(-consecutive);
+  result.tail = tail.length;
+
   const scores = [];
-  for (let i = 0; i < win.length; i++) {
-    const score = readOutcome(win[i]).score;
+  for (let i = 0; i < tail.length; i++) {
+    const score = readOutcome(tail[i]).score;
     if (score !== null) scores.push(score);
   }
   if (scores.length < minCycles) {
@@ -138,6 +179,7 @@ function detectPlateau(history, opts) {
   }
 
   result.variance = varianceOf(scores);
+  result.varianceComputed = true;
   if (result.variance >= threshold) {
     result.reason = 'variance_above_threshold';
     return result;
@@ -292,9 +334,24 @@ function formatVerdict(v) {
   const parts = ['[StagnationGuard] verdict=' + v.verdict, 'reason=' + v.reason];
   if (v.asset_id) parts.push('asset=' + v.asset_id);
   if (v.plateau) {
-    parts.push('window=' + v.plateau.window);
-    parts.push('consecutive=' + v.plateau.consecutiveStalled);
-    parts.push('variance=' + Number(v.plateau.variance || 0).toFixed(6));
+    const plateau = v.plateau;
+    const consecutive = Number(plateau.consecutiveStalled);
+    const tail = Number.isFinite(Number(plateau.tail))
+      ? Number(plateau.tail)
+      : (Number.isFinite(consecutive) ? consecutive : 0);
+    const failed = Number.isFinite(Number(plateau.failed)) ? Number(plateau.failed) : 0;
+    parts.push('window=' + plateau.window);
+    parts.push('consecutive=' + (Number.isFinite(consecutive) ? consecutive : 0));
+    parts.push('tail=' + tail);
+    parts.push('failed=' + failed);
+    // Only a MEASURED variance is printed as a number. An uncomputed variance
+    // used to be printed as "variance=0.000000", which looks exactly like a
+    // real zero variance (cycle #0110). It now reads "variance=n/a".
+    const rawVariance = plateau.variance;
+    const measured = plateau.varianceComputed === false
+      ? false
+      : (rawVariance !== null && rawVariance !== undefined && Number.isFinite(Number(rawVariance)));
+    parts.push('variance=' + (measured ? Number(rawVariance).toFixed(6) : 'n/a'));
   }
   if (v.asset && v.asset.paths && v.asset.paths.length) {
     parts.push('paths=' + v.asset.paths.join(','));

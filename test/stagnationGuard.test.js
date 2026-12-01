@@ -161,3 +161,104 @@ describe('guard -- combined verdict', () => {
     assert.ok(line.indexOf('verdict=ok') !== -1, line);
   });
 });
+
+// --- cycle #0110: the verdict is judged on the SUCCESSFUL TAIL ---------------
+//
+// Before the fix, detectPlateau() required EVERY cycle in the window to have
+// succeeded, so ONE old failure vetoed the verdict forever. The real ledger
+// (19 successes + 1 failure 9 cycles before the end) was reported as
+// "ok / recent_failure" while the loop sat in a stable success plateau -- the
+// recorded verdict then contradicted the "CRITICAL STAGNATION DIRECTIVE" the
+// GEP prompt gave the Hand.
+describe('detectPlateau -- the successful tail (cycle #0110)', () => {
+  it('flags a plateau when an OLD failure sits outside the successful tail', () => {
+    const history = [
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91),
+      event('failed', 0.16),
+      event('success', 0.91),
+      event('success', 0.92),
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91)
+    ];
+    const r = detectPlateau(history);
+    assert.equal(r.stalled, true);
+    assert.equal(r.reason, 'stable_success_plateau');
+    assert.equal(r.consecutiveStalled, 6);
+    assert.equal(r.tail, 6);
+    assert.equal(r.failed, 1);
+    assert.equal(r.varianceComputed, true);
+    assert.ok(r.variance < 0.01, 'variance should be ~0, got ' + r.variance);
+  });
+
+  it('still reports recent_failure when a failure sits inside the last minCycles cycles', () => {
+    const history = [];
+    for (let i = 0; i < 6; i++) history.push(event('success', 0.91));
+    history.push(event('failed', 0.2));
+    history.push(event('success', 0.91));
+    history.push(event('success', 0.91));
+    const r = detectPlateau(history);
+    assert.equal(r.stalled, false);
+    assert.equal(r.reason, 'recent_failure');
+    assert.equal(r.consecutiveStalled, 2);
+  });
+
+  it('measures the variance over the TAIL only (an old outlier must not count)', () => {
+    const { varianceOf } = require('../src/gep/stagnationGuard');
+    const history = [
+      event('success', 0.2),  // old outlier, outside the tail
+      event('failed', 0.15),  // old failure, outside the tail
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91),
+      event('success', 0.91)
+    ];
+    const r = detectPlateau(history);
+    assert.equal(r.stalled, true);
+    assert.equal(r.reason, 'stable_success_plateau');
+    assert.equal(r.tail, 5);
+    assert.equal(r.failed, 1);
+    assert.equal(r.varianceComputed, true);
+    assert.ok(r.variance < 0.01, 'the old outlier must not inflate the tail variance, got ' + r.variance);
+    // The whole-window variance WOULD be above the threshold -- measuring the
+    // tail is exactly what makes the difference.
+    const wholeWindow = varianceOf(history.map(function (e) { return e.outcome.score; }));
+    assert.ok(wholeWindow >= 0.01, 'the whole-window variance should be inflated by the old outlier, got ' + wholeWindow);
+  });
+
+  it('never presents an uncomputed variance as 0.000000', () => {
+    const history = [
+      event('success', 0.9),
+      event('success', 0.9),
+      event('success', 0.9),
+      event('failed', 0.2),
+      event('success', 0.9)
+    ];
+    const r = detectPlateau(history);
+    assert.equal(r.reason, 'recent_failure');
+    assert.equal(r.varianceComputed, false);
+    const line = formatVerdict({ verdict: 'ok', reason: r.reason, asset_id: null, plateau: r });
+    assert.ok(line.startsWith('[StagnationGuard]'), line);
+    assert.ok(line.indexOf('verdict=') !== -1, line);
+    assert.ok(line.indexOf('variance=0.000000') === -1, line);
+    assert.ok(line.indexOf('variance=n/a') !== -1, line);
+  });
+
+  it('reports the tail length and the failed-cycle count in the verdict line', () => {
+    const line = formatVerdict({
+      verdict: 'stalled',
+      reason: 'stable_success_plateau',
+      asset_id: null,
+      plateau: { window: 20, consecutiveStalled: 9, tail: 9, failed: 1, variance: 0.000049, varianceComputed: true }
+    });
+    assert.ok(line.startsWith('[StagnationGuard]'), line);
+    assert.ok(line.indexOf('verdict=stalled') !== -1, line);
+    assert.ok(line.indexOf('tail=9') !== -1, line);
+    assert.ok(line.indexOf('failed=1') !== -1, line);
+    assert.ok(line.indexOf('variance=0.000049') !== -1, line);
+  });
+});
