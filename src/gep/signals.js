@@ -290,6 +290,31 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
   // ("write ..."), an error or a performance incident.
   var proseCorpus = corpus.replace(/\[CMD:\s*[^\]]{0,400}\]/g, ' ');
   var lower = proseCorpus.toLowerCase();
+  // --- User-intent corpus (HUMAN-authored text only) ---------------------
+  //
+  // The user_* scans below ask one question: what did the HUMAN ask for?
+  // Mining the agent OWN runtime text for that question produced two live
+  // false positives on the real corpus:
+  //   * the agent own journal line (内存明显改善，RSS 转为下降) satisfied the
+  //     Japanese improvement regex, and
+  //   * the heartbeat user-role message carries the OpenClaw runtime prompt in
+  //     message.__openclaw.modelPromptProjection.text, which the English
+  //     feature-request regex matched.
+  //
+  // So the user corpus is: human-authored transcript lines + USER.md.
+  // Every OTHER scan (log_error, errsig, perf_bottleneck, capability_gap,
+  // protocol_drift, tool usage, memory_missing, ...) keeps the FULL corpus:
+  // those are legitimately mined from the agent own logs.
+  var humanAuthoredLines = hygiene.extractHumanAuthoredProse(
+    String(recentSessionTranscript || '').split('\n')
+  );
+  var userCorpus = [
+    humanAuthoredLines.join('\n'),
+    String(userSnippet || ''),
+  ].join('\n');
+  var userProseCorpus = userCorpus.replace(/\[CMD:\s*[^\]]{0,400}\]/g, ' ');
+  var userLower = userProseCorpus.toLowerCase();
+
 
   // Analyze recent evolution history for de-duplication
   var history = analyzeRecentHistory(recentEvents || []);
@@ -394,59 +419,67 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
   // Support 4 languages: EN, ZH-CN, ZH-TW, JA. Attach snippet for selector/prompt use.
 
   var featureRequestSnippet = '';
-  var featEn = proseCorpus.match(/\b(add|implement|create|build|make|develop|write|design)\b[^.?!\n]{3,120}\b(feature|function|module|capability|tool|support|endpoint|command|option|mode)\b/i);
+  var featEn = userProseCorpus.match(/\b(add|implement|create|build|make|develop|write|design)\b[^.?!\n]{3,120}\b(feature|function|module|capability|tool|support|endpoint|command|option|mode)\b/i);
   if (featEn) featureRequestSnippet = featEn[0].replace(/\s+/g, ' ').trim().slice(0, 200);
-  if (!featureRequestSnippet && /\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b/i.test(lower)) {
-    var featWant = proseCorpus.match(/.{0,80}\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b.{0,80}/i);
+  if (!featureRequestSnippet && /\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b/i.test(userLower)) {
+    var featWant = userProseCorpus.match(/.{0,80}\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b.{0,80}/i);
     featureRequestSnippet = featWant ? featWant[0].replace(/\s+/g, ' ').trim().slice(0, 200) : 'feature request';
   }
-  if (!featureRequestSnippet && /加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能|我想/.test(proseCorpus)) {
-    var featZh = proseCorpus.match(/.{0,100}(加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能).{0,100}/);
+  if (!featureRequestSnippet && /加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能|我想/.test(userProseCorpus)) {
+    var featZh = userProseCorpus.match(/.{0,100}(加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能).{0,100}/);
     if (featZh) featureRequestSnippet = featZh[0].replace(/\s+/g, ' ').trim().slice(0, 200);
-    if (!featureRequestSnippet && /我想/.test(proseCorpus)) {
-      var featWantZh = proseCorpus.match(/我想\s*[，,\.。、\s]*([\s\S]{0,400})/);
+    if (!featureRequestSnippet && /我想/.test(userProseCorpus)) {
+      var featWantZh = userProseCorpus.match(/我想\s*[，,\.。、\s]*([\s\S]{0,400})/);
       featureRequestSnippet = featWantZh ? (featWantZh[1].replace(/\s+/g, ' ').trim().slice(0, 200) || '功能需求') : '功能需求';
     }
     if (!featureRequestSnippet) featureRequestSnippet = '功能需求';
   }
-  if (!featureRequestSnippet && /加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加/.test(proseCorpus)) {
-    var featTw = proseCorpus.match(/.{0,100}(加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加).{0,100}/);
+  if (!featureRequestSnippet && /加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加/.test(userProseCorpus)) {
+    var featTw = userProseCorpus.match(/.{0,100}(加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加).{0,100}/);
     featureRequestSnippet = featTw ? featTw[0].replace(/\s+/g, ' ').trim().slice(0, 200) : '功能需求';
   }
-  if (!featureRequestSnippet && /追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい/.test(proseCorpus)) {
-    var featJa = proseCorpus.match(/.{0,100}(追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい).{0,100}/);
+  if (!featureRequestSnippet && /追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい/.test(userProseCorpus)) {
+    var featJa = userProseCorpus.match(/.{0,100}(追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい).{0,100}/);
     featureRequestSnippet = featJa ? featJa[0].replace(/\s+/g, ' ').trim().slice(0, 200) : '機能要望';
   }
-  if (featureRequestSnippet || /\b(add|implement|create|build|make|develop|write|design)\b[^.?!\n]{3,60}\b(feature|function|module|capability|tool|support|endpoint|command|option|mode)\b/i.test(proseCorpus) ||
-      /\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b/i.test(lower) ||
-      /加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能|我想/.test(proseCorpus) ||
-      /加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加/.test(proseCorpus) ||
-      /追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい/.test(proseCorpus)) {
+  if (featureRequestSnippet || /\b(add|implement|create|build|make|develop|write|design)\b[^.?!\n]{3,60}\b(feature|function|module|capability|tool|support|endpoint|command|option|mode)\b/i.test(userProseCorpus) ||
+      /\b(i want|i need|we need|please add|can you add|could you add|let'?s add)\b/i.test(userLower) ||
+      /加个|实现一下|做个|想要\s*一个|需要\s*一个|帮我加|帮我开发|加一下|新增一个|加个功能|做个功能|我想/.test(userProseCorpus) ||
+      /加個|實現一下|做個|想要一個|請加|新增一個|加個功能|做個功能|幫我加/.test(userProseCorpus) ||
+      /追加|実装|作って|機能を|追加して|が欲しい|を追加|してほしい/.test(userProseCorpus)) {
     signals.push('user_feature_request:' + (featureRequestSnippet || ''));
   }
 
   // user_improvement_suggestion: 4 languages + snippet
   var improvementSnippet = '';
   if (!errorHit) {
-    var impEn = proseCorpus.match(/.{0,80}\b(should be|could be better|improve|enhance|upgrade|refactor|clean up|simplify|streamline)\b.{0,80}/i);
+    var impEn = userProseCorpus.match(/.{0,80}\b(should be|could be better|improve|enhance|upgrade|refactor|clean up|simplify|streamline)\b.{0,80}/i);
     if (impEn) improvementSnippet = impEn[0].replace(/\s+/g, ' ').trim().slice(0, 200);
-    if (!improvementSnippet && /改进一下|优化一下|简化|重构|整理一下|弄得更好/.test(proseCorpus)) {
-      var impZh = proseCorpus.match(/.{0,100}(改进一下|优化一下|简化|重构|整理一下|弄得更好).{0,100}/);
+    if (!improvementSnippet && /改进一下|优化一下|简化|重构|整理一下|弄得更好/.test(userProseCorpus)) {
+      var impZh = userProseCorpus.match(/.{0,100}(改进一下|优化一下|简化|重构|整理一下|弄得更好).{0,100}/);
       improvementSnippet = impZh ? impZh[0].replace(/\s+/g, ' ').trim().slice(0, 200) : '改进建议';
     }
-    if (!improvementSnippet && /改進一下|優化一下|簡化|重構|整理一下|弄得更好/.test(proseCorpus)) {
-      var impTw = proseCorpus.match(/.{0,100}(改進一下|優化一下|簡化|重構|整理一下|弄得更好).{0,100}/);
+    if (!improvementSnippet && /改進一下|優化一下|簡化|重構|整理一下|弄得更好/.test(userProseCorpus)) {
+      var impTw = userProseCorpus.match(/.{0,100}(改進一下|優化一下|簡化|重構|整理一下|弄得更好).{0,100}/);
       improvementSnippet = impTw ? impTw[0].replace(/\s+/g, ' ').trim().slice(0, 200) : '改進建議';
     }
-    if (!improvementSnippet && /改善|最適化|簡素化|リファクタ|良くして|改良/.test(proseCorpus)) {
-      var impJa = proseCorpus.match(/.{0,100}(改善|最適化|簡素化|リファクタ|良くして|改良).{0,100}/);
-      improvementSnippet = impJa ? impJa[0].replace(/\s+/g, ' ').trim().slice(0, 200) : '改善要望';
+    // The Japanese branch additionally requires Japanese KANA in the matched
+    // snippet: 改善 on its own is a Chinese word. The agent own journal line
+    // (内存明显改善，RSS 转为下降) used to satisfy this branch and mint a fresh
+    // user_improvement_suggestion signal on every heartbeat.
+    var jaImprovementSnippet = '';
+    if (!improvementSnippet) {
+      var impJa = userProseCorpus.match(/.{0,100}(改善|最適化|簡素化|リファクタ|良くして|改良).{0,100}/);
+      if (impJa && hygiene.hasJapaneseKana(impJa[0])) {
+        jaImprovementSnippet = impJa[0].replace(/\s+/g, ' ').trim().slice(0, 200);
+        improvementSnippet = jaImprovementSnippet;
+      }
     }
     var hasImprovement = improvementSnippet ||
-      /\b(should be|could be better|improve|enhance|upgrade|refactor|clean up|simplify|streamline)\b/i.test(lower) ||
-      /改进一下|优化一下|简化|重构|整理一下|弄得更好/.test(proseCorpus) ||
-      /改進一下|優化一下|簡化|重構|整理一下|弄得更好/.test(proseCorpus) ||
-      /改善|最適化|簡素化|リファクタ|良くして|改良/.test(proseCorpus);
+      /\b(should be|could be better|improve|enhance|upgrade|refactor|clean up|simplify|streamline)\b/i.test(userLower) ||
+      /改进一下|优化一下|简化|重构|整理一下|弄得更好/.test(userProseCorpus) ||
+      /改進一下|優化一下|簡化|重構|整理一下|弄得更好/.test(userProseCorpus) ||
+      !!jaImprovementSnippet;
     if (hasImprovement) {
       signals.push('user_improvement_suggestion:' + (improvementSnippet || ''));
     }

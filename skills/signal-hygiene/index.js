@@ -1000,8 +1000,172 @@ function classifyProtocolDrift(lines) {
   return verdict;
 }
 
+// ---------------------------------------------------------------------------
+// Human-authored intent attribution (cycle #0111)
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS
+// ---------------
+// The GEP signal layer asks one question: what did the USER ask for? It used
+// to answer that question by mining ONE corpus built from the agent OWN
+// runtime text (session transcript, daily journal, today's log, integration
+// report). Two live false positives followed:
+//
+//   * the agent own journal line
+//     2026-12-03 00:40 心跳（跨日，全绿）：内存明显改善，RSS 转为下降
+//     satisfied the JAPANESE improvement regex (改善 is a Chinese word that
+//     happens to be a Japanese one too), and
+//   * the heartbeat user-role message carries the OpenClaw runtime prompt in
+//     message.__openclaw.modelPromptProjection.text, and the English
+//     feature-request regex then matched
+//     create or change their schedules with the automations tool.
+//
+// Both payloads carry a timestamp, so every heartbeat minted a NEW signal
+// string that the 2-cycle de-duplication rule could never suppress.
+//
+// THE RULE
+// --------
+// A user_* signal may only be produced from text a HUMAN wrote:
+//   * role custom  -> the human own chat message;
+//   * role user    -> only when it is not an internal system prompt
+//                       (provenance.kind !== internal_system);
+//   * role assistant / role toolResult -> never;
+//   * the agent journal, today's log and the integration report are agent
+//     text, never user text.
+// Only the message HUMAN-VISIBLE content is kept: the runtime prompt
+// projection and nested-tool payloads are machinery, not prose.
+
+// Provenance kinds that are NOT a human: internal_system (heartbeat, exec
+// runner, cron) and inter_session (agent-to-agent announces).
+var NON_HUMAN_PROVENANCE_KINDS = ['internal_system', 'inter_session'];
+
+// customType values that are OpenClaw machinery rather than a human chat
+// message (nested tool calls, context compaction).
+var MACHINERY_CUSTOM_TYPES = ['openclaw.nested-tool.v1', 'openclaw.context-compaction'];
+
+// Japanese kana (hiragana, katakana, halfwidth katakana).
+var RE_JAPANESE_KANA = /[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]/;
+
+/**
+ * Does this text carry Japanese kana?
+ *
+ * Keeps the Chinese word 改善 from satisfying the Japanese improvement
+ * branch: 改善 on its own is kanji only.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function hasJapaneseKana(text) {
+  return RE_JAPANESE_KANA.test(String(text || ''));
+}
+
+/**
+ * Parse a transcript event line into its message object.
+ *
+ * @param {string} line
+ * @returns {object|null}
+ */
+function parseTranscriptMessage(line) {
+  if (line === null || line === undefined) return null;
+  var parsed = null;
+  try {
+    parsed = JSON.parse(String(line));
+  } catch (_) {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  var message = parsed.message && typeof parsed.message === 'object' ? parsed.message : null;
+  if (!message) return null;
+  return message;
+}
+
+/**
+ * The human-visible text of a message: a plain string content, or the text
+ * blocks of an array content. Thinking blocks, tool calls and tool results
+ * are never human prose.
+ *
+ * @param {object} message
+ * @returns {string}
+ */
+function extractVisibleText(message) {
+  var content = message ? message.content : null;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    var parts = [];
+    for (var i = 0; i < content.length; i++) {
+      var block = content[i];
+      if (!block || typeof block !== 'object') continue;
+      var type = typeof block.type === 'string' ? block.type : '';
+      if (type && type !== 'text') continue;
+      if (typeof block.text === 'string') parts.push(block.text);
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+/**
+ * Who authored this transcript line?
+ *
+ * @param {string} line
+ * @returns {{author:string, role:string|null, provenanceKind:string|null, keep:boolean, reason:string}}
+ */
+function classifyIntentSource(line) {
+  var message = parseTranscriptMessage(line);
+  if (!message) {
+    return { author: 'unknown', role: null, provenanceKind: null, keep: false, reason: 'not_a_transcript_message' };
+  }
+  var role = String(message.role || '');
+  var provenanceKind = message.provenance && message.provenance.kind ? String(message.provenance.kind) : null;
+  if (role === 'custom') {
+    var customType = message.customType ? String(message.customType) : '';
+    if (MACHINERY_CUSTOM_TYPES.indexOf(customType) !== -1) {
+      return { author: 'system', role: role, provenanceKind: provenanceKind, keep: false, reason: 'custom_message_is_runtime_machinery' };
+    }
+    return { author: 'human', role: role, provenanceKind: provenanceKind, keep: true, reason: 'custom_role_is_human_chat' };
+  }
+  if (role === 'user') {
+    if (provenanceKind && NON_HUMAN_PROVENANCE_KINDS.indexOf(provenanceKind) !== -1) {
+      return { author: 'system', role: role, provenanceKind: provenanceKind, keep: false, reason: 'internal_provenance' };
+    }
+    return { author: 'human', role: role, provenanceKind: provenanceKind, keep: true, reason: 'user_role_without_internal_provenance' };
+  }
+  if (role === 'assistant') {
+    return { author: 'agent', role: role, provenanceKind: provenanceKind, keep: false, reason: 'assistant_role' };
+  }
+  if (role === 'toolResult') {
+    return { author: 'tool', role: role, provenanceKind: provenanceKind, keep: false, reason: 'tool_result_role' };
+  }
+  return { author: 'unknown', role: role, provenanceKind: provenanceKind, keep: false, reason: 'unknown_role' };
+}
+
+/**
+ * Keep only the HUMAN-authored prose of a session transcript.
+ *
+ * @param {string[]|string} lines
+ * @returns {string[]}
+ */
+function extractHumanAuthoredProse(lines) {
+  var list = Array.isArray(lines) ? lines : (typeof lines === 'string' ? lines.split('\n') : []);
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var raw = list[i];
+    if (raw === null || raw === undefined) continue;
+    if (!classifyIntentSource(raw).keep) continue;
+    var message = parseTranscriptMessage(raw);
+    var text = extractVisibleText(message);
+    if (!text || !text.trim()) continue;
+    out.push(text);
+  }
+  return out;
+}
 module.exports = {
   KNOWN_SIGNALS: KNOWN_SIGNALS,
+  extractHumanAuthoredProse: extractHumanAuthoredProse,
+  classifyIntentSource: classifyIntentSource,
+  hasJapaneseKana: hasJapaneseKana,
+  parseTranscriptMessage: parseTranscriptMessage,
+  extractVisibleText: extractVisibleText,
   KNOWN_SIGNAL_PATTERNS: KNOWN_SIGNAL_PATTERNS,
   PREFIXED_SIGNAL_PREFIXES: PREFIXED_SIGNAL_PREFIXES,
   ALIAS_MAP: ALIAS_MAP,

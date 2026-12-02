@@ -25,6 +25,33 @@ first-class signals:
 Sanitizing at the task boundary fixes all four at once: the cycle only ever
 sees signals this repository actually knows how to act on.
 
+## Human-authored intent attribution
+
+`user_*` signals answer one question: **what did the HUMAN ask for?** Mining
+the agent's own runtime text for that question produced two live false
+positives, so every candidate signal is attributed to its author first:
+
+- `extractHumanAuthoredProse(lines)` keeps only human-authored transcript text:
+  - `message.role === 'custom'` -> kept (the human's own chat message);
+  - `message.role === 'user'` -> kept only when
+    `message.provenance.kind !== 'internal_system'` (and not an
+    `inter_session` agent-to-agent announce);
+  - `message.role === 'assistant'` and `message.role === 'toolResult'` -> dropped;
+  - only the human-visible content of a message is kept, so the runtime prompt
+    projection (`__openclaw.modelPromptProjection.text`) and nested-tool
+    payloads never enter the corpus.
+- the agent's own journal, today's log and the integration report are agent
+  text: they are never mined for `user_*` signals.
+- `hasJapaneseKana(text)` keeps the Chinese word 改善 from satisfying the
+  Japanese improvement branch: a Japanese improvement snippet must carry kana.
+
+```js
+var hygiene = require('../../skills/signal-hygiene');
+hygiene.extractHumanAuthoredProse(lines); // -> ['please add a dark mode toggle']
+hygiene.classifyIntentSource(line);        // -> { author, role, keep, reason }
+hygiene.hasJapaneseKana('この仕組みを最適化'); // -> true
+```
+
 ## Usage
 
 ```js

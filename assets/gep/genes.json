@@ -402,6 +402,56 @@
         }
       ],
       "asset_id": "sha256:b3b653ea57ef6ce148fd7ec2f140f8274a9f6abb7e26d459fc862d179a671163"
+    },
+    {
+      "type": "Gene",
+      "id": "gene_gep_innovate_human_intent_attribution",
+      "category": "innovate",
+      "signals_match": [
+        "evolution_stagnation_detected",
+        "stable_success_plateau"
+      ],
+      "preconditions": [
+        "the stagnation guard reports a plateau, or the cycle signals carry evolution_stagnation_detected",
+        "the coarse log_error tag fires without a live error line, or it disagrees with the fine errsig: signature"
+      ],
+      "strategy": [
+        "Locate the real source of the signal instead of regex-matching the whole corpus",
+        "Classify every candidate line as LIVE failure evidence or a QUOTED / already-resolved artifact",
+        "Derive the coarse log_error tag and the fine errsig: signature from one verdict so they can never disagree",
+        "Keep the classifier inside the skill that already owns signal hygiene; never create a second, overlapping skill",
+        "Prove the behaviour with a regression test: quoted failures stay silent, direct failures stay loud"
+      ],
+      "constraints": {
+        "max_files": 12,
+        "forbidden_paths": [
+          ".git",
+          "node_modules",
+          "skills/evolver",
+          "skills/feishu-evolver-wrapper"
+        ]
+      },
+      "validation": [
+        "node --test test/",
+        "node scripts/validate-modules.js ./src/gep/assetStore ./src/gep/skillDistiller ./src/gep/solidify ./src/gep/selector",
+        "node skills/signal-hygiene/scripts/selftest.js",
+        "node --test test/humanIntentAttribution.test.js",
+        "node validation/validate-human-intent-attribution.js"
+      ],
+      "schema_version": "1.6.0",
+      "source_type": "reference",
+      "reused_asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
+      "hub_asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
+      "epigenetic_marks": [
+        {
+          "context": "linux/x64/v24.22.1",
+          "boost": 0.15000000000000002,
+          "reason": "reinforced_by_success",
+          "created_at": "2026-12-02T17:19:47.277Z"
+        }
+      ],
+      "asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
+      "summary": "Filter the candidates by a quality property before acting on them: attribute every candidate signal to its author and keep only human-authored candidates for user-intent signals, so the agent own journal and runtime prompts never enter the cycle as user requirements."
     }
   ]
 }
