@@ -87,6 +87,23 @@ function computeDriftIntensity(opts) {
   return 0; // No drift info available, pure selection
 }
 
+// --- Stagnation directive -----------------------------------------------------
+// The stagnation guard reports verdict='stalled' when the cycle ledger sits in a
+// stable success plateau. The GEP protocol then demands INTENT=INNOVATE. That
+// verdict used to be computed, printed and thrown away: the selector never saw
+// it, so an 'optimize' gene with a strong memory-graph prior kept winning and
+// the directive was violated on every single cycle.
+var STAGNATION_DIRECTIVE_REASONS = ['stable_success_plateau', 'evolution_stagnation_detected'];
+
+// True when a stagnation verdict forces this cycle to innovate.
+function isStagnationDirectiveActive(verdict) {
+  if (!verdict || typeof verdict !== 'object') return false;
+  var v = String(verdict.verdict || '').toLowerCase();
+  if (v !== 'stalled') return false;
+  if (verdict.stalled === false) return false;
+  return true;
+}
+
 function selectGene(genes, signals, opts) {
   const genesList = Array.isArray(genes) ? genes : [];
   const bannedGeneIds = opts && opts.bannedGeneIds ? opts.bannedGeneIds : new Set();
@@ -94,6 +111,8 @@ function selectGene(genes, signals, opts) {
   const preferredGeneId = opts && typeof opts.preferredGeneId === 'string' ? opts.preferredGeneId : null;
   const history = opts && Array.isArray(opts.history) ? opts.history : [];
   const repeatThreshold = opts && Number(opts.repeatThreshold) > 0 ? Number(opts.repeatThreshold) : REPEAT_THRESHOLD;
+  const stagnationVerdict = opts && opts.stagnationVerdict ? opts.stagnationVerdict : null;
+  const stagnationActive = isStagnationDirectiveActive(stagnationVerdict);
 
   // Compute continuous drift intensity based on effective population size
   var driftIntensity = computeDriftIntensity({
@@ -140,6 +159,47 @@ function selectGene(genes, signals, opts) {
     active: gateActive,
     suppressed: Array.from(repeatSuppressed.values()),
   };
+
+  // --- Stagnation directive -----------------------------------------------------
+  // When the guard reports a stall, the protocol forces INTENT=INNOVATE. The
+  // directive outranks the memory-graph prior (that prior is exactly what kept
+  // the plateau alive) but it never promotes a gene that does not match the
+  // cycle signals: only scored candidates are eligible. If no innovate
+  // candidate exists the normal selection is used unchanged -- the directive
+  // must never empty a cycle.
+  var stagnationOverride = null;
+  if (stagnationActive) {
+    var innovateCandidates = scored.filter(function (x) {
+      if (!x.gene) return false;
+      if (String(x.gene.category || '').toLowerCase() !== 'innovate') return false;
+      if (!useDrift && bannedGeneIds.has(x.gene.id)) return false;
+      return true;
+    });
+    // Prefer an innovate gene that is not already suppressed by the repetition
+    // gate; fall back to the suppressed ones rather than leaving the directive
+    // unbound.
+    var freshInnovate = innovateCandidates.filter(function (x) {
+      return !repeatSuppressed.has(x.gene.id);
+    });
+    var innovatePool = freshInnovate.length > 0 ? freshInnovate : innovateCandidates;
+    if (innovatePool.length > 0) {
+      var forced = innovatePool[0];
+      var others = scored.filter(function (x) { return x.gene && x.gene.id !== forced.gene.id; });
+      stagnationOverride = {
+        active: true,
+        reason: String((stagnationVerdict && stagnationVerdict.reason) || 'unknown'),
+        forced_gene_id: forced.gene.id,
+        candidates: innovatePool.map(function (x) { return x.gene.id; }),
+      };
+      return {
+        selected: forced.gene,
+        alternatives: others.slice(0, 4).map(function (x) { return x.gene; }),
+        driftIntensity: driftIntensity,
+        repeatSuppression: repeatInfo,
+        stagnationOverride: stagnationOverride,
+      };
+    }
+  }
 
   // Memory graph preference: only override when the preferred gene is already a match candidate.
   if (preferredGeneId) {
@@ -189,6 +249,7 @@ function selectGene(genes, signals, opts) {
     alternatives: pool.filter(function(_, i) { return i !== selectedIdx; }).slice(0, 4).map(x => x.gene),
     driftIntensity: driftIntensity,
     repeatSuppression: repeatInfo,
+    stagnationOverride: stagnationOverride,
   };
 }
 
@@ -300,7 +361,7 @@ function banGenesFromFailedCapsules(failedCapsules, signals, existingBans) {
   return bans;
 }
 
-function selectGeneAndCapsule({ genes, capsules, signals, memoryAdvice, driftEnabled, failedCapsules, history }) {
+function selectGeneAndCapsule({ genes, capsules, signals, memoryAdvice, driftEnabled, failedCapsules, history, stagnationVerdict }) {
   const bannedGeneIds =
     memoryAdvice && memoryAdvice.bannedGeneIds instanceof Set ? memoryAdvice.bannedGeneIds : new Set();
   const preferredGeneId = memoryAdvice && memoryAdvice.preferredGeneId ? memoryAdvice.preferredGeneId : null;
@@ -311,11 +372,14 @@ function selectGeneAndCapsule({ genes, capsules, signals, memoryAdvice, driftEna
     bannedGeneIds
   );
 
-  const { selected, alternatives, driftIntensity, repeatSuppression } = selectGene(genes, signals, {
+  const { selected, alternatives, driftIntensity, repeatSuppression, stagnationOverride } = selectGene(genes, signals, {
     bannedGeneIds: effectiveBans,
     preferredGeneId,
     driftEnabled: !!driftEnabled,
     history: Array.isArray(history) ? history : [],
+    // The guard verdict is the ONLY channel that can force INTENT=INNOVATE.
+    // It must reach the selector, otherwise the plateau directive is prompt-only.
+    stagnationVerdict: stagnationVerdict || null,
   });
   const capsule = selectCapsule(capsules, signals);
   const selector = buildSelectorDecision({
@@ -327,16 +391,19 @@ function selectGeneAndCapsule({ genes, capsules, signals, memoryAdvice, driftEna
     driftEnabled,
     driftIntensity,
     repeatSuppression,
+    stagnationVerdict,
+    stagnationOverride,
   });
   return {
     selectedGene: selected,
     capsuleCandidates: capsule ? [capsule] : [],
     selector,
     driftIntensity,
+    stagnationOverride,
   };
 }
 
-function buildSelectorDecision({ gene, capsule, signals, alternatives, memoryAdvice, driftEnabled, driftIntensity, repeatSuppression }) {
+function buildSelectorDecision({ gene, capsule, signals, alternatives, memoryAdvice, driftEnabled, driftIntensity, repeatSuppression, stagnationVerdict, stagnationOverride }) {
   const reason = [];
   if (gene) reason.push('signals match gene.signals_match');
   if (capsule) reason.push('capsule trigger matches signals');
@@ -351,6 +418,17 @@ function buildSelectorDecision({ gene, capsule, signals, alternatives, memoryAdv
   }
   if (Number.isFinite(driftIntensity) && driftIntensity > 0) {
     reason.push(`drift_intensity: ${driftIntensity.toFixed(3)}`);
+  }
+
+  // Stagnation directive: record that the verdict overrode the normal choice.
+  if (stagnationOverride && stagnationOverride.active) {
+    reason.push(
+      'stagnation directive override: stagnation_guard.verdict=stalled (reason=' +
+      String(stagnationOverride.reason || (stagnationVerdict && stagnationVerdict.reason) || 'unknown') +
+      ') forces INTENT=INNOVATE, so the INNOVATE gene ' +
+      String(stagnationOverride.forced_gene_id || (gene ? gene.id : 'none')) +
+      ' is selected instead of the optimize gene'
+    );
   }
 
   // Repetition gate: record exactly which gene was suppressed and why.
@@ -372,6 +450,8 @@ function buildSelectorDecision({ gene, capsule, signals, alternatives, memoryAdv
 }
 
 module.exports = {
+  isStagnationDirectiveActive,
+  STAGNATION_DIRECTIVE_REASONS,
   selectGeneAndCapsule,
   selectGene,
   selectCapsule,

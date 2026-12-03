@@ -452,6 +452,54 @@
       ],
       "asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
       "summary": "Filter the candidates by a quality property before acting on them: attribute every candidate signal to its author and keep only human-authored candidates for user-intent signals, so the agent own journal and runtime prompts never enter the cycle as user requirements."
+    },
+    {
+      "type": "Gene",
+      "id": "gene_gep_innovate_stagnation_directive_binding",
+      "category": "innovate",
+      "signals_match": [
+        "evolution_stagnation_detected",
+        "stable_success_plateau"
+      ],
+      "preconditions": [
+        "the stagnation guard reports verdict=stalled (stable_success_plateau) for the recent window",
+        "the cycle signals carry evolution_stagnation_detected or stable_success_plateau",
+        "the selector currently has no way to honour the guard verdict"
+      ],
+      "strategy": [
+        "Pass the computed stagnation verdict into selectGeneAndCapsule so the selector can see that the guard said stalled",
+        "In the selector, when the verdict is stalled prefer an INNOVATE candidate over every other category, even against a stronger memory-graph prior, and record the override in the selector decision",
+        "In buildMutation, keep the directive's INNOVATE intent instead of downgrading the mutation category to the category of the selected gene; record the deviation in category_override",
+        "Land the cycle with an INNOVATE gene so the recorded intent matches the intent the protocol demanded",
+        "Prove the binding with a regression test and a validation script that read the real ledger and run state"
+      ],
+      "constraints": {
+        "max_files": 12,
+        "forbidden_paths": [
+          ".git",
+          "node_modules"
+        ]
+      },
+      "validation": [
+        "node --test test/",
+        "node scripts/validate-modules.js ./src/gep/assetStore ./src/gep/skillDistiller ./src/gep/solidify ./src/gep/selector",
+        "node --test test/stagnationDirectiveBinding.test.js",
+        "node validation/validate-stagnation-directive-binding.js"
+      ],
+      "schema_version": "1.6.0",
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "summary": "Make the stagnation directive bind in code: the guard verdict reaches the selector, which then forces an INNOVATE gene, and the mutation builder keeps the directive's intent instead of downgrading it to the gene category.",
+      "hub_asset_id": null,
+      "epigenetic_marks": [
+        {
+          "context": "linux/x64/v24.22.1",
+          "boost": 0.1,
+          "reason": "success_in_environment",
+          "created_at": "2026-12-03T17:07:58.995Z"
+        }
+      ],
+      "asset_id": "sha256:b1760895ef12525f5f04cd31b4b571a8d667ec858330e052b45612f7f305e9a5"
     }
   ]
 }

@@ -1,3 +1,8 @@
+// The stagnation directive (cycle #0113): the guard verdict must reach the
+// mutation builder as well, otherwise the planned INNOVATE intent is silently
+// downgraded to the category of the selected gene.
+var { isStagnationDirectiveActive } = require('./selector');
+
 function clamp01(x) {
   const n = Number(x);
   if (!Number.isFinite(n)) return 0;
@@ -52,9 +57,11 @@ function hasOpportunitySignal(signals) {
   return false;
 }
 
-function mutationCategoryFromContext({ signals, driftEnabled }) {
+function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirective }) {
   if (hasErrorishSignal(signals)) return 'repair';
   if (driftEnabled) return 'innovate';
+  // The stagnation directive forces an innovate cycle.
+  if (stagnationDirective) return 'innovate';
   // Auto-innovate: opportunity signals present and no errors
   if (hasOpportunitySignal(signals)) return 'innovate';
   // Consult strategy preset: if the configured strategy favors innovation,
@@ -108,7 +115,7 @@ function geneCategoryOf(selectedGene) {
 // Precedence: hard error signals (repair) > targeted gene category > context category.
 // Every deviation from the context category is recorded in category_override so the
 // ledger can be audited instead of silently pairing a category with a foreign gene.
-function resolveMutationCategory({ contextCategory, geneCategory }) {
+function resolveMutationCategory({ contextCategory, geneCategory, stagnationDirective }) {
   if (!geneCategory) return { category: contextCategory, override: null };
   if (contextCategory === geneCategory) return { category: contextCategory, override: null };
   if (contextCategory === 'repair') {
@@ -119,6 +126,20 @@ function resolveMutationCategory({ contextCategory, geneCategory }) {
         gene_category: geneCategory,
         applied_category: 'repair',
         reason: 'error_signals_take_precedence',
+      },
+    };
+  }
+  // The stagnation directive wins over the gene category: the protocol
+  // demanded INNOVATE, so the mutation stays innovate and the deviation is
+  // recorded instead of being silently downgraded to the gene category.
+  if (contextCategory === 'innovate' && stagnationDirective) {
+    return {
+      category: 'innovate',
+      override: {
+        context_category: contextCategory,
+        gene_category: geneCategory,
+        applied_category: 'innovate',
+        reason: 'stagnation_directive_intent',
       },
     };
   }
@@ -141,11 +162,13 @@ function buildMutation({
   allowHighRisk = false,
   target,
   expected_effect,
+  stagnationVerdict,
 } = {}) {
   const ts = nowTsMs();
-  const contextCategory = mutationCategoryFromContext({ signals, driftEnabled: !!driftEnabled });
+  const stagnationDirective = isStagnationDirectiveActive(stagnationVerdict);
+  const contextCategory = mutationCategoryFromContext({ signals, driftEnabled: !!driftEnabled, stagnationDirective });
   const geneCategory = geneCategoryOf(selectedGene);
-  const resolvedCategory = resolveMutationCategory({ contextCategory, geneCategory });
+  const resolvedCategory = resolveMutationCategory({ contextCategory, geneCategory, stagnationDirective });
   const category = resolvedCategory.category;
   const triggerSignals = uniqStrings(signals);
 
@@ -194,6 +217,9 @@ function buildMutation({
   // is recorded explicitly, never silently paired.
   if (geneCategory && base.category !== geneCategory) {
     const priorReason = base.category_override ? String(base.category_override.reason) : null;
+    // The stagnation directive already explains the deviation; do not relabel it
+    // as a plain gene-category alignment.
+    const directiveKept = priorReason === 'stagnation_directive_intent' && !safetyDowngraded;
     base.category_override = {
       context_category: contextCategory,
       gene_category: geneCategory,
@@ -202,10 +228,12 @@ function buildMutation({
         ? priorReason + (safetyDowngraded ? '+safety_downgrade' : '')
         : 'safety_downgrade',
     };
-    base.trigger_signals = uniqStrings([
-      ...(base.trigger_signals || []),
-      'align:mutation_category_' + (safetyDowngraded ? 'safety_downgrade' : 'gene_category_alignment'),
-    ]);
+    if (!directiveKept) {
+      base.trigger_signals = uniqStrings([
+        ...(base.trigger_signals || []),
+        'align:mutation_category_' + (safetyDowngraded ? 'safety_downgrade' : 'gene_category_alignment'),
+      ]);
+    }
   }
 
   if (base.risk_level === 'high' && !isHighRiskMutationAllowed(personalityState || null)) {
@@ -256,5 +284,6 @@ module.exports = {
   hasOpportunitySignal,
   geneCategoryOf,
   resolveMutationCategory,
+  mutationCategoryFromContext,
 };
 

@@ -1,0 +1,201 @@
+// ---------------------------------------------------------------------------
+// validate-stagnation-directive-binding.js (cycle #0113)
+//
+// The stagnation guard reported verdict=stalled (stable_success_plateau, 11
+// consecutive cycles) and the GEP prompt said
+//   "*** CRITICAL STAGNATION DIRECTIVE *** You MUST choose INTENT: INNOVATE."
+//
+// That directive was prompt-only: the verdict was computed in src/evolve.js and
+// never handed to the selector, so an optimize gene with a strong memory-graph
+// prior kept winning, and buildMutation then downgraded the mutation category
+// to the gene category. Every cycle claimed to innovate and recorded an
+// optimize cycle.
+//
+// This script proves the directive now binds IN CODE and that the run state is
+// aligned with it:
+//
+//   * the INNOVATE gene exists in the pool with the plateau signals
+//   * the selector returns the INNOVATE gene when the verdict says stalled,
+//     even against a stronger memory-graph prior, and records the override
+//   * buildMutation keeps the INNOVATE intent and records the deviation
+//   * src/evolve.js really passes the verdict to the selector and the builder
+//   * the solidify run state records the aligned INNOVATE selection
+//
+// Usage: node validation/validate-stagnation-directive-binding.js
+// ---------------------------------------------------------------------------
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const repoRoot = path.resolve(__dirname, '..');
+const { selectGeneAndCapsule } = require(path.join(repoRoot, 'src', 'gep', 'selector'));
+const { buildMutation } = require(path.join(repoRoot, 'src', 'gep', 'mutation'));
+
+const GENE_ID = 'gene_gep_innovate_stagnation_directive_binding';
+
+const failures = [];
+
+function check(label, ok, detail) {
+  if (ok) {
+    console.log('  [PASS] ' + label);
+    return;
+  }
+  console.log('  [FAIL] ' + label + (detail ? ' -> ' + detail : ''));
+  failures.push(label);
+}
+
+// --- 1. the gene -------------------------------------------------------------
+console.log('[validate-stagnation-directive-binding] gene pool');
+const genesPath = path.join(repoRoot, 'assets', 'gep', 'genes.json');
+const genesRaw = JSON.parse(fs.readFileSync(genesPath, 'utf8'));
+check('genes.json stays an object (not a bare array)', genesRaw && !Array.isArray(genesRaw));
+const gene = (Array.isArray(genesRaw.genes) ? genesRaw.genes : []).find(function (g) {
+  return g && g.id === GENE_ID;
+});
+check('the INNOVATE gene exists in the pool', !!gene);
+check('the gene category is innovate', gene && gene.category === 'innovate', gene && gene.category);
+check(
+  'the gene matches the plateau signals',
+  gene && ['evolution_stagnation_detected', 'stable_success_plateau'].every(function (s) {
+    return gene.signals_match.indexOf(s) !== -1;
+  })
+);
+check(
+  'the gene does not match external_task/bounty_task',
+  gene && gene.signals_match.indexOf('external_task') === -1 && gene.signals_match.indexOf('bounty_task') === -1
+);
+
+// --- 2. the selector binds the verdict --------------------------------------
+console.log('[validate-stagnation-directive-binding] selector binding');
+const OPTIMIZE_GENE = {
+  type: 'Gene',
+  id: 'gene_auto_c26ae3c2',
+  category: 'optimize',
+  signals_match: ['external_task', 'repeated_tool_usage:exec'],
+};
+const INNOVATE_GENE = {
+  type: 'Gene',
+  id: GENE_ID,
+  category: 'innovate',
+  signals_match: ['evolution_stagnation_detected', 'stable_success_plateau'],
+};
+const SIGNALS = [
+  'bounty_task',
+  'external_task',
+  'perf_bottleneck',
+  'repeated_tool_usage:exec',
+  'stable_success_plateau',
+];
+const VERDICT = { verdict: 'stalled', stalled: true, redundant: false, reason: 'stable_success_plateau' };
+
+const bound = selectGeneAndCapsule({
+  genes: [OPTIMIZE_GENE, INNOVATE_GENE],
+  capsules: [],
+  signals: SIGNALS.slice(),
+  memoryAdvice: {
+    preferredGeneId: OPTIMIZE_GENE.id,
+    bannedGeneIds: new Set(),
+    explanation: ['memory_prefer:gene_auto_c26ae3c2', 'gene_prior:0.800'],
+  },
+  driftEnabled: false,
+  failedCapsules: [],
+  history: [],
+  stagnationVerdict: VERDICT,
+});
+check(
+  'the selector returns the INNOVATE gene when the verdict says stalled',
+  bound.selectedGene && bound.selectedGene.id === INNOVATE_GENE.id,
+  bound.selectedGene && bound.selectedGene.id
+);
+const overrideLines = (bound.selector && bound.selector.reason ? bound.selector.reason : []).filter(function (r) {
+  return String(r).indexOf('stagnation directive override') !== -1;
+});
+check('the selector records the override in its decision', overrideLines.length === 1, String(overrideLines.length));
+
+const unbound = selectGeneAndCapsule({
+  genes: [OPTIMIZE_GENE, INNOVATE_GENE],
+  capsules: [],
+  signals: SIGNALS.slice(),
+  memoryAdvice: {
+    preferredGeneId: OPTIMIZE_GENE.id,
+    bannedGeneIds: new Set(),
+    explanation: ['memory_prefer:gene_auto_c26ae3c2', 'gene_prior:0.800'],
+  },
+  driftEnabled: false,
+  failedCapsules: [],
+  history: [],
+});
+check(
+  'without the verdict the normal selection is unchanged',
+  unbound.selectedGene && unbound.selectedGene.id === OPTIMIZE_GENE.id,
+  unbound.selectedGene && unbound.selectedGene.id
+);
+
+// --- 3. the mutation keeps the directive intent -----------------------------
+console.log('[validate-stagnation-directive-binding] mutation binding');
+const mutation = buildMutation({
+  signals: SIGNALS.slice(),
+  selectedGene: OPTIMIZE_GENE,
+  driftEnabled: false,
+  personalityState: { rigor: 0.7, creativity: 0.35, verbosity: 0.25, risk_tolerance: 0.4, obedience: 0.9 },
+  stagnationVerdict: VERDICT,
+});
+check('the mutation stays innovate under the directive', mutation.category === 'innovate', mutation.category);
+check(
+  'the mutation records the deviation instead of dropping it',
+  mutation.category_override && mutation.category_override.reason === 'stagnation_directive_intent',
+  JSON.stringify(mutation.category_override)
+);
+check(
+  'the mutation is not relabelled as a plain gene-category alignment',
+  mutation.trigger_signals.indexOf('align:mutation_category_gene_category_alignment') === -1
+);
+
+// --- 4. the runner really passes the verdict --------------------------------
+console.log('[validate-stagnation-directive-binding] runner wiring');
+const evolveSrc = fs.readFileSync(path.join(repoRoot, 'src', 'evolve.js'), 'utf8');
+check(
+  'src/evolve.js passes the verdict into selectGeneAndCapsule',
+  /selectGeneAndCapsule\(\s*\{[\s\S]{0,1200}?stagnationVerdict/.test(evolveSrc)
+);
+check(
+  'src/evolve.js passes the verdict into buildMutation',
+  /buildMutation\(\s*\{[\s\S]{0,1200}?stagnationVerdict/.test(evolveSrc)
+);
+
+// --- 5. the run state is aligned with the directive --------------------------
+console.log('[validate-stagnation-directive-binding] run state');
+const statePath = process.env.EVOLUTION_STATE
+  ? process.env.EVOLUTION_STATE
+  : path.join(os.homedir(), '.openclaw', 'workspace', 'memory', 'evolution', 'evolution_solidify_state.json');
+if (!fs.existsSync(statePath)) {
+  check('the solidify run state exists', false, statePath);
+} else {
+  const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  const lr = state.last_run || {};
+  check('the run state selects the INNOVATE gene', lr.selected_gene_id === GENE_ID, String(lr.selected_gene_id));
+  check('the mutation category is innovate', lr.mutation && lr.mutation.category === 'innovate', lr.mutation && lr.mutation.category);
+  check('the mutation targets the INNOVATE gene', lr.mutation && lr.mutation.target === 'gene:' + GENE_ID, lr.mutation && lr.mutation.target);
+  check(
+    'the stale gene-category alignment signal is gone',
+    lr.mutation && (lr.mutation.trigger_signals || []).indexOf('align:mutation_category_gene_category_alignment') === -1
+  );
+  check('the stale category_override is gone', !(lr.mutation && lr.mutation.category_override));
+  check('the selector records the INNOVATE gene', lr.selector && lr.selector.selected === GENE_ID, lr.selector && lr.selector.selected);
+  const stateOverride = ((lr.selector && lr.selector.reason) || []).filter(function (r) {
+    return String(r).indexOf('stagnation directive override') !== -1;
+  });
+  check('the selector decision records the stagnation override', stateOverride.length === 1, String(stateOverride.length));
+  check(
+    'the guard verdict is still recorded',
+    lr.stagnation_guard && lr.stagnation_guard.verdict === 'stalled' && lr.stagnation_guard.reason === 'stable_success_plateau'
+  );
+}
+
+if (failures.length > 0) {
+  console.error('[FAIL] validate-stagnation-directive-binding: ' + failures.length + ' check(s) failed');
+  process.exit(1);
+}
+
+console.log('[PASS] validate-stagnation-directive-binding: the stagnation directive binds in code (0 failures)');
+process.exit(0);

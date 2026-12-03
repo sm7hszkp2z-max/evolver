@@ -1499,6 +1499,10 @@ async function run() {
     // Repetition gate input: recent evolution events let the selector enforce
     // the "do not repeat the same intent+signal+gene" rule in code.
     history: recentEvents,
+    // Stagnation directive input (cycle #0113): the guard verdict is the only
+    // channel that can force INTENT=INNOVATE. Without it the directive stayed
+    // prompt-only and an optimize gene kept winning the plateau.
+    stagnationVerdict,
   });
 
   const selectedBy = memoryAdvice && memoryAdvice.preferredGeneId ? 'memory_graph+selector' : 'selector';
@@ -1561,6 +1565,9 @@ async function run() {
     driftEnabled: mutationInnovateMode,
     personalityState,
     allowHighRisk,
+    // Stagnation directive: keep the planned INNOVATE intent instead of letting
+    // the gene category silently downgrade it.
+    stagnationVerdict,
   });
 
   // Memory Graph: record hypothesis bridging Signal -> Action. If this fails, refuse to evolve.
