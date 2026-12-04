@@ -576,6 +576,7 @@ function buildGepPrompt({
   recentHistory,
   failedCapsules,
   hubLessons,
+  narrativeSummary, // Optional fixture input; undefined retains live narrative loading.
   // StagnationGuard verdict (cycle #0105). Optional on purpose: every existing
   // caller keeps working unchanged and nothing is rendered for a non
   // redundant-asset verdict.
@@ -583,6 +584,10 @@ function buildGepPrompt({
 }) {
   const parentValue = parentEventId ? `"${parentEventId}"` : 'null';
   const selectedGeneId = selectedGene && selectedGene.id ? selectedGene.id : 'gene_<name>';
+  // Match solidify's gene-category precedence; selectors do not normally carry intent.
+  const validIntents = ['repair', 'optimize', 'innovate'];
+  const promptIntent = [selectedGene && selectedGene.category, selector && selector.intent]
+    .find(value => validIntents.includes(value));
   const envFingerprint = captureEnvFingerprint();
   const cycleLabel = cycleId ? ` Cycle #${cycleId}` : '';
   // Post-solidify status file name contract (consumer: the wrapper).
@@ -711,7 +716,7 @@ ${schemaSection}
 II. Directives & Logic
 ━━━━━━━━━━━━━━━━━━━━━━
 
-1. Intent: ${selector && selector.intent ? selector.intent.toUpperCase() : 'UNKNOWN'}
+1. Intent: ${promptIntent ? promptIntent.toUpperCase() : 'UNKNOWN'}
    Reason: ${(selector && selector.reason) ? (Array.isArray(selector.reason) ? selector.reason.join('; ') : selector.reason) : 'No reason provided.'}
 
 2. Selection: Selected Gene "${selectedGeneId}".
@@ -847,7 +852,7 @@ Context [External Candidates]:
 ${externalCandidatesPreview || '(none)'}
 ${buildAntiPatternZone(failedCapsules, signals)}${buildLessonsBlock(hubLessons, signals)}
 ${historyBlock}
-${buildNarrativeBlock()}
+${narrativeSummary === undefined ? buildNarrativeBlock() : (narrativeSummary ? "\nContext [Evolution Narrative]:\n" + narrativeSummary + "\n" : "")}
 ${buildPrinciplesBlock()}
 Context [Execution]:
 ${executionContext}

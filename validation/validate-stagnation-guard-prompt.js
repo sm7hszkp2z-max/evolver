@@ -74,6 +74,7 @@ function build(extra) {
     capabilityCandidatesPreview: '(none)',
     externalCandidatesPreview: '(none)',
     hubMatchedBlock: hubBlockWithJson(),
+    narrativeSummary: '', // Keep live cycle history out of guard-only fixtures.
     cycleId: '0105'
   }, extra || {}));
 }

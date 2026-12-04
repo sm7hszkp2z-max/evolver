@@ -832,6 +832,60 @@
         "Prove the binding with a regression test and a validation script that read the real ledger and run state"
       ],
       "asset_id": "sha256:d8ceb3a854d21739668f0be53e5ef9aa3d8bad09cf574fc476a1a57decab6140"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1796404863811",
+      "trigger": [
+        "bounty_task",
+        "external_task",
+        "protocol_drift",
+        "stable_success_plateau"
+      ],
+      "gene": "gene_gep_innovate_from_opportunity",
+      "summary": "固化：gene_gep_innovate_from_opportunity 命中信号 bounty_task, external_task, protocol_drift, stable_success_plateau，变更 6 文件 / 56 行。",
+      "confidence": 0.91,
+      "blast_radius": {
+        "files": 6,
+        "lines": 56
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.91
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_gep_innovate_from_opportunity (innovate) matched signals [bounty_task, external_task, protocol_drift, stable_success_plateau]. Scope: 6 file(s), 56 line(s) changed. Outcome score: 0.91. Strategy applied: Extract opportunity signals and identify the specific user need or system gap; Search existing Genes and Capsules for partial matches (avoid reinventing); Design a minimal, testable implementation plan (prefer small increments).",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_gep_innovate_from_opportunity (innovate)\n\nSignals: bounty_task, external_task, protocol_drift, stable_success_plateau\n\nStrategy:\n1. Extract opportunity signals and identify the specific user need or system gap\n2. Search existing Genes and Capsules for partial matches (avoid reinventing)\n3. Design a minimal, testable implementation plan (prefer small increments)\n4. Estimate blast radius; innovate changes may touch more files but must stay within constraints\n5. Implement the change with clear validation criteria\n6. Validate using declared validation steps; rollback on failure\n7. Solidify: record EvolutionEvent with intent=innovate, create new Gene if pattern is novel, create Capsule on success\n\nScope: 6 file(s), 56 line(s)\n\nChanged files:\nskills/protocol-drift-monitor/SKILL.md\nskills/protocol-drift-monitor/scripts/selftest.js\nsrc/gep/prompt.js\ntest/prompt.test.js\ntest/stagnationGuardPrompt.test.js\nvalidation/validate-stagnation-guard-prompt.js\n\nOutcome score: 0.91",
+      "diff": "diff --git a/skills/protocol-drift-monitor/SKILL.md b/skills/protocol-drift-monitor/SKILL.md\nindex 8b019857..80311dc4 100644\n--- a/skills/protocol-drift-monitor/SKILL.md\n+++ b/skills/protocol-drift-monitor/SKILL.md\n@@ -13,3 +13,5 @@ Use `ProtocolDriftMonitor.record(payload)` on records from the GEP asset stores,\n - `reconcileProtocolDrift()` is dry-run unless passed `{ dryRun: false }`. It only fills missing `schema_version` values through `src/gep/assetStore.js`; it never replaces existing versions or deletes records.\n \n Run `node scripts/selftest.js` from this skill directory before use.\n+\n+The selftest also checks prompt intent binding: the selected Gene category is authoritative, matching solidify; a production selector without an `intent` field must not produce `Intent: UNKNOWN`. A valid selector intent is only a fallback when the Gene has no valid category.\ndiff --git a/skills/protocol-drift-monitor/scripts/selftest.js b/skills/protocol-drift-monitor/scripts/selftest.js\nindex 022cbd77..0b96cbb0 100644\n--- a/skills/protocol-drift-monitor/scripts/selftest.js\n+++ b/skills/protocol-drift-monitor/scripts/selftest.js\n@@ -46,3 +46,14 @@ assert(/summary:\\s*s\\s*\\|\\|\\s*autoSummary\\s*\\|\\|/.test(solidifySource), 'fresh a\n \n console.log(`SELFTEST SUCCESS protocol-drift-monitor records=${realRecords.length} drift_score=${score.toFixed(6)}`);\n console.log(metrics.trim());\n+\n+// Prompt directives must agree with the selected persisted gene even though\n+// the real selector object has no intent field.\n+const { buildGepPrompt } = require(path.join(repoRoot, 'src/gep/prompt'));\n+for (const category of ['repair', 'optimize', 'innovate']) {\n+  const prompt = buildGepPrompt({ nowIso: '2026-12-04T17:18:44.592Z', signals: [],\n+    selector: { selected: 'gene_test', reason: ['test'] },\n+    selectedGene: { id: 'gene_test', category }, genesPreview: [], capsulesPreview: [] });\n+  assert(prompt.includes('1. Intent: ' + category.toUpperCase()), 'directive must match selected gene category');\n+}\n+console.log('SELFTEST SUCCESS prompt intent matches selected gene category');\ndiff --git a/src/gep/prompt.js b/src/gep/prompt.js\nindex 046ca431..255b1286 100644\n--- a/src/gep/prompt.js\n+++ b/src/gep/prompt.js\n@@ -576,6 +576,7 @@ function buildGepPrompt({\n   recentHistory,\n   failedCapsules,\n   hubLessons,\n+  narrativeSummary, // Optional fixture input; undefined retains live narrative loading.\n   // StagnationGuard verdict (cycle #0105). Optional on purpose: every existing\n   // caller keeps working unchanged and nothing is rendered for a non\n   // redundant-asset verdict.\n@@ -583,6 +584,10 @@ function buildGepPrompt({\n }) {\n   const parentValue = parentEventId ? `\"${parentEventId}\"` : 'null';\n   const selectedGeneId = selectedGene && selectedGene.id ? selectedGene.id : 'gene_<name>';\n+  // Match solidify's gene-category precedence; selectors do not normally carry intent.\n+  const validIntents = ['repair', 'optimize', 'innovate'];\n+  const promptIntent = [selectedGene && selectedGene.category, selector && selector.intent]\n+    .find(value => validIntents.includes(value));\n   const envFingerprint = captureEnvFingerprint();\n   const cycleLabel = cycleId ? ` Cycle #${cycleId}` : '';\n   // Post-solidify status file name contract (consumer: the wrapper).\n@@ -711,7 +716,7 @@ ${schemaSection}\n II. Directives & Logic\n ━━━━━━━━━━━━━━━━━━━━━━\n \n-1. Intent: ${selector && selector.intent ? selector.intent.toUpperCase() : 'UNKNOWN'}\n+1. Intent: ${promptIntent ? promptIntent.toUpperCase() : 'UNKNOWN'}\n    Reason: ${(selector && selector.reason) ? (Array.isArray(selector.reason) ? selector.reason.join('; ') : selector.reason) : 'No reason provided.'}\n \n 2. Selection: Selected Gene \"${selectedGeneId}\".\n@@ -847,7 +852,7 @@ Context [External Candidates]:\n ${externalCandidatesPreview || '(none)'}\n ${buildAntiPatternZone(failedCapsules, signals)}${buildLessonsBlock(hubLessons, signals)}\n ${historyBlock}\n-${buildNarrativeBlock()}\n+${narrativeSummary === undefined ? buildNarrativeBlock() : (narrativeSummary ? \"\\nContext [Evolution Narrative]:\\n\" + narrativeSummary + \"\\n\" : \"\")}\n ${buildPrinciplesBlock()}\n Context [Execution]:\n ${executionContext}\ndiff --git a/test/prompt.test.js b/test/prompt.test.js\nindex 746c3594..e867c4e0 100644\n--- a/test/prompt.test.js\n+++ b/test/prompt.test.js\n@@ -2,7 +2,7 @@ const { describe, it, before, after } = require('node:test');\n const assert = require('node:assert/strict');\n const { buildGepPrompt, resolveStatusCycleTag } = require('../src/gep/prompt');\n \n-function build(cycleId) {\n+function build(cycleId, overrides = {}) {\n   return buildGepPrompt({\n     nowIso: '2026-11-14T00:00:00.000Z',\n     context: 'test context',\n@@ -16,6 +16,7 @@ function build(cycleId) {\n     capabilityCandidatesPreview: '(none)',\n     externalCandidatesPreview: '(none)',\n     cycleId,\n+    ...overrides,\n   });\n }\n \n@@ -147,3 +148,32 @@ describe('buildHubMatchedBlock -- oversized hub payload', () => {\n     }\n   });\n });\n+\n+// The production selector has selected/reason/alternatives, not intent.\n+describe('buildGepPrompt -- effective intent contract', () => {\n+  it('uses selected gene category when the production selector omits intent', () => {\n+    for (const category of ['repair', 'optimize', 'innovate']) {\n+      const prompt = build('0115', { selector: { selected: 'gene_test' }, selectedGene: { id: 'gene_test', category } });\n+      assert.ok(prompt.includes('1. Intent: ' + category.toUpperCase()));\n+      assert.ok(!prompt.includes('1. Intent: UNKNOWN'));\n+    }\n+  });\n+  it('matches solidify gene-category precedence on contradictory selector intent', () => {\n+    assert.ok(build('0115', { selectedGene: { id: 'gene_test', category: 'innovate' } }).includes('1. Intent: INNOVATE'));\n+  });\n+  it('keeps a valid selector fallback and rejects invalid intent values safely', () => {\n+    assert.ok(build('0115').includes('1. Intent: REPAIR'));\n+    for (const intent of [undefined, 7, {}, 'unsupported']) {\n+      assert.ok(build('0115', { selector: { intent } }).includes('1. Intent: UNKNOWN'));\n+    }\n+  });\n+});\n+\n+describe('buildGepPrompt -- explicit narrative fixture', () => {\n+  it('isolates fixtures while preserving explicit historical content', () => {\n+    const empty = build('0115', { narrativeSummary: '' });\n+    assert.ok(!empty.includes('Context [Evolution Narrative]'));\n+    const historical = build('0115', { narrativeSummary: 'historic asset_already_present' });\n+    assert.ok(historical.includes('historic asset_already_present'));\n+  });\n+});\ndiff --git a/test/stagnationGuardPrompt.test.js b/test/stagnationGuardPrompt.test.js\nindex 8df7214b..7ed17ecb 100644\n--- a/test/stagnationGuardPrompt.test.js\n+++ b/test/stagnationGuardPrompt.test.js\n@@ -69,6 +69,7 @@ function build(extra) {\n     capabilityCandidatesPreview: '(none)',\n     externalCandidatesPreview: '(none)',\n     hubMatchedBlock: hubBlockWithJson(),\n+    narrativeSummary: '', // Keep live cycle history out of guard-only fixtures.\n     cycleId: '0105'\n   }, extra || {}));\n }\ndiff --git a/validation/validate-stagnation-guard-prompt.js b/validation/validate-stagnation-guard-prompt.js\nindex a0a1cfde..79ae8fd9 100644\n--- a/validation/validate-stagnation-guard-prompt.js\n+++ b/validation/validate-stagnation-guard-prompt.js\n@@ -74,6 +74,7 @@ function build(extra) {\n     capabilityCandidatesPreview: '(none)',\n     externalCandidatesPreview: '(none)',\n     hubMatchedBlock: hubBlockWithJson(),\n+    narrativeSummary: '', // Keep live cycle history out of guard-only fixtures.\n     cycleId: '0105'\n   }, extra || {}));\n }\n",
+      "strategy": [
+        "Extract opportunity signals and identify the specific user need or system gap",
+        "Search existing Genes and Capsules for partial matches (avoid reinventing)",
+        "Design a minimal, testable implementation plan (prefer small increments)",
+        "Estimate blast radius; innovate changes may touch more files but must stay within constraints",
+        "Implement the change with clear validation criteria",
+        "Validate using declared validation steps; rollback on failure",
+        "Solidify: record EvolutionEvent with intent=innovate, create new Gene if pattern is novel, create Capsule on success"
+      ],
+      "asset_id": "sha256:eef0ea707928ac19923cd115651331d63e8366fc3a8864edf5730fb2153e82ec"
     }
   ]
 }

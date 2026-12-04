@@ -2,7 +2,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { buildGepPrompt, resolveStatusCycleTag } = require('../src/gep/prompt');
 
-function build(cycleId) {
+function build(cycleId, overrides = {}) {
   return buildGepPrompt({
     nowIso: '2026-11-14T00:00:00.000Z',
     context: 'test context',
@@ -16,6 +16,7 @@ function build(cycleId) {
     capabilityCandidatesPreview: '(none)',
     externalCandidatesPreview: '(none)',
     cycleId,
+    ...overrides,
   });
 }
 
@@ -145,5 +146,34 @@ describe('buildHubMatchedBlock -- oversized hub payload', () => {
     for (const step of strategy) {
       assert.ok(block.includes(step), 'hub strategy step must still be present: ' + step);
     }
+  });
+});
+
+// The production selector has selected/reason/alternatives, not intent.
+describe('buildGepPrompt -- effective intent contract', () => {
+  it('uses selected gene category when the production selector omits intent', () => {
+    for (const category of ['repair', 'optimize', 'innovate']) {
+      const prompt = build('0115', { selector: { selected: 'gene_test' }, selectedGene: { id: 'gene_test', category } });
+      assert.ok(prompt.includes('1. Intent: ' + category.toUpperCase()));
+      assert.ok(!prompt.includes('1. Intent: UNKNOWN'));
+    }
+  });
+  it('matches solidify gene-category precedence on contradictory selector intent', () => {
+    assert.ok(build('0115', { selectedGene: { id: 'gene_test', category: 'innovate' } }).includes('1. Intent: INNOVATE'));
+  });
+  it('keeps a valid selector fallback and rejects invalid intent values safely', () => {
+    assert.ok(build('0115').includes('1. Intent: REPAIR'));
+    for (const intent of [undefined, 7, {}, 'unsupported']) {
+      assert.ok(build('0115', { selector: { intent } }).includes('1. Intent: UNKNOWN'));
+    }
+  });
+});
+
+describe('buildGepPrompt -- explicit narrative fixture', () => {
+  it('isolates fixtures while preserving explicit historical content', () => {
+    const empty = build('0115', { narrativeSummary: '' });
+    assert.ok(!empty.includes('Context [Evolution Narrative]'));
+    const historical = build('0115', { narrativeSummary: 'historic asset_already_present' });
+    assert.ok(historical.includes('historic asset_already_present'));
   });
 });

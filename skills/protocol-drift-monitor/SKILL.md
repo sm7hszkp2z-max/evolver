@@ -13,3 +13,5 @@ Use `ProtocolDriftMonitor.record(payload)` on records from the GEP asset stores,
 - `reconcileProtocolDrift()` is dry-run unless passed `{ dryRun: false }`. It only fills missing `schema_version` values through `src/gep/assetStore.js`; it never replaces existing versions or deletes records.
 
 Run `node scripts/selftest.js` from this skill directory before use.
+
+The selftest also checks prompt intent binding: the selected Gene category is authoritative, matching solidify; a production selector without an `intent` field must not produce `Intent: UNKNOWN`. A valid selector intent is only a fallback when the Gene has no valid category.

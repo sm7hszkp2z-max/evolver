@@ -46,3 +46,14 @@ assert(/summary:\s*s\s*\|\|\s*autoSummary\s*\|\|/.test(solidifySource), 'fresh a
 
 console.log(`SELFTEST SUCCESS protocol-drift-monitor records=${realRecords.length} drift_score=${score.toFixed(6)}`);
 console.log(metrics.trim());
+
+// Prompt directives must agree with the selected persisted gene even though
+// the real selector object has no intent field.
+const { buildGepPrompt } = require(path.join(repoRoot, 'src/gep/prompt'));
+for (const category of ['repair', 'optimize', 'innovate']) {
+  const prompt = buildGepPrompt({ nowIso: '2026-12-04T17:18:44.592Z', signals: [],
+    selector: { selected: 'gene_test', reason: ['test'] },
+    selectedGene: { id: 'gene_test', category }, genesPreview: [], capsulesPreview: [] });
+  assert(prompt.includes('1. Intent: ' + category.toUpperCase()), 'directive must match selected gene category');
+}
+console.log('SELFTEST SUCCESS prompt intent matches selected gene category');
