@@ -57,6 +57,8 @@ function recordTaskMetric(record) {
   }
 }
 
+function taskMetricRecorder(label, taskId) { return function (i) { i = i || {}; var status = i.status; if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error'; recordTaskMetric({ label: label, task_id: taskId || null, duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0, status: status, retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0, ok: !!i.ok, error: i.error ? String(i.error).slice(0, 200) : null }); }; }
+
 /**
  * Read the last N metric records (oldest first).
  */
@@ -124,6 +126,7 @@ function summarizeTaskMetrics(limit) {
 
 module.exports = {
   recordTaskMetric,
+  taskMetricRecorder,
   readTaskMetrics,
   summarizeTaskMetrics,
   metricsPath,

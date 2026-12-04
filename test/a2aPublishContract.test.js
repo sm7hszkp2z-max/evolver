@@ -15,13 +15,16 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const {
   isBlastRadiusSafe,
   hasPositiveBlastRadius,
   isCapsuleBroadcastEligible,
 } = require('../src/gep/a2a');
-const { httpTransportSend } = require('../src/gep/a2aProtocol');
+const { httpTransportSend, httpTransportReceive } = require('../src/gep/a2aProtocol');
 
 function successEvents(capsuleId) {
   return [
@@ -110,5 +113,31 @@ test('httpTransportSend keeps ok:true and the parsed body for a 2xx response', a
     assert.strictEqual(result.response.payload.accepted, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+
+test("HTTP publish and receive time out, and publish records a metric", async () => {
+  const server = http.createServer(() => {});
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const hubUrl = "http://127.0.0.1:" + server.address().port;
+  const oldDir = process.env.EVOLUTION_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gep-transport-"));
+  process.env.EVOLUTION_DIR = dir;
+  try {
+    const started = Date.now();
+    const sent = await httpTransportSend({ message_type: "publish", payload: {} }, { hubUrl, timeoutMs: 80 });
+    const elapsed = Date.now() - started;
+    assert.strictEqual(sent.error, "hub_transport_timeout");
+    assert.ok(elapsed < 300, "publish elapsed=" + elapsed);
+    const rows = fs.readFileSync(path.join(dir, "task_metrics.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    const metric = rows.find(row => row.label === "hub_publish");
+    assert.ok(metric.duration_ms > 0);
+    assert.ok(Object.prototype.hasOwnProperty.call(metric, "retry_count"));
+    const received = await httpTransportReceive({ hubUrl, timeoutMs: 80 });
+    assert.deepStrictEqual(received, { ok: false, error: "hub_transport_timeout", results: [] });
+  } finally {
+    if (oldDir === undefined) delete process.env.EVOLUTION_DIR; else process.env.EVOLUTION_DIR = oldDir;
+    server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   }
 });

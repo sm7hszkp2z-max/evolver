@@ -8,28 +8,11 @@
 
 const { getNodeId, buildHubHeaders } = require('./a2aProtocol');
 const { fetchWithRetry } = require('./retry');
-const { recordTaskMetric } = require('./metrics');
+const { taskMetricRecorder } = require('./metrics');
 
 // Task metrics for the external_task path (Hub asset sha256:e8b9eca2...):
 // every Hub A2A call records duration_ms, status and retry_count. Writing a
 // metric never breaks the call it observes.
-function taskMetricRecorder(label, taskId) {
-  return function (info) {
-    const i = info || {};
-    let status = i.status;
-    if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error';
-    recordTaskMetric({
-      label: label,
-      task_id: taskId || null,
-      duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0,
-      status: status,
-      retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0,
-      ok: !!i.ok,
-      error: i.error ? String(i.error).slice(0, 200) : null
-    });
-  };
-}
-
 // Signal hygiene: decides which raw task tokens are real evolution signals.
 var hygiene = require('../../skills/signal-hygiene');
 

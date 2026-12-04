@@ -9,6 +9,7 @@
 
 const { getNodeId, buildFetch, getHubNodeSecret } = require('./a2aProtocol');
 const { fetchWithRetry } = require('./retry');
+const { taskMetricRecorder } = require('./metrics');
 const { logAssetCall } = require('./assetCallLog');
 const resultCache = require('./resultCache');
 
@@ -128,7 +129,7 @@ async function hubSearchUncached(signalList, opts, hubUrl) {
       method: 'POST',
       headers,
       body: JSON.stringify(searchMsg),
-    }, { timeoutMs: timeout, timeoutReason: TIMEOUT_REASON, label: 'hub_search' });
+    }, { timeoutMs: timeout, timeoutReason: TIMEOUT_REASON, label: 'hub_search', onComplete: taskMetricRecorder('hub_search', null) });
 
     if (!res.ok) {
       logAssetCall({
@@ -179,7 +180,7 @@ async function hubSearchUncached(signalList, opts, hubUrl) {
           method: 'POST',
           headers,
           body: JSON.stringify(fetchMsg),
-        }, { timeoutMs: timeout, timeoutReason: TIMEOUT_REASON, label: 'hub_asset_fetch' });
+        }, { timeoutMs: timeout, timeoutReason: TIMEOUT_REASON, label: 'hub_asset_fetch', onComplete: taskMetricRecorder('hub_asset_fetch', null) });
 
         if (res2.ok) {
           const data2 = await res2.json();

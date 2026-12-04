@@ -372,10 +372,16 @@ function httpTransportSend(message, opts) {
   if (!hubUrl) return { ok: false, error: 'A2A_HUB_URL not set' };
   var endpoint = hubUrl.replace(/\/+$/, '') + '/a2a/' + message.message_type;
   var body = JSON.stringify(message);
+  var timeoutMs = Number((opts && opts.timeoutMs) || process.env.HUB_TRANSPORT_TIMEOUT_MS);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = 15000;
+  var startedAt = Date.now(), controller = new AbortController();
+  var timer = setTimeout(function () { controller.abort('hub_transport_timeout'); }, timeoutMs);
+  var record = require('./metrics').taskMetricRecorder('hub_publish', null);
   return fetch(endpoint, {
     method: 'POST',
     headers: buildHubHeaders(),
     body: body,
+    signal: controller.signal,
   })
     .then(function (res) {
       // The Hub answers 4xx when the payload violates its contract (for
@@ -408,7 +414,8 @@ function httpTransportSend(message, opts) {
         return { ok: true, response: data, status: res.status };
       });
     })
-    .catch(function (err) { return { ok: false, error: err.message }; });
+    .catch(function (err) { return { ok: false, error: controller.signal.aborted ? 'hub_transport_timeout' : String((err && err.message) || err) }; })
+    .then(function (result) { clearTimeout(timer); record({ ok: !!result.ok, status: result.status, durationMs: Date.now() - startedAt, retryCount: 0, error: result.error || null }); return result; });
 }
 
 function httpTransportReceive(opts) {
@@ -418,10 +425,15 @@ function httpTransportReceive(opts) {
   var signals = (opts && Array.isArray(opts.signals)) ? opts.signals : null;
   var fetchMsg = buildFetch({ assetType: assetType, signals: signals });
   var endpoint = hubUrl.replace(/\/+$/, '') + '/a2a/fetch';
+  var timeoutMs = Number((opts && opts.timeoutMs) || process.env.HUB_TRANSPORT_RECEIVE_TIMEOUT_MS || process.env.HUB_TRANSPORT_TIMEOUT_MS);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = 10000;
+  var controller = new AbortController();
+  var timer = setTimeout(function () { controller.abort('hub_transport_timeout'); }, timeoutMs);
   return fetch(endpoint, {
     method: 'POST',
     headers: buildHubHeaders(),
     body: JSON.stringify(fetchMsg),
+    signal: controller.signal,
   })
     .then(function (res) { return res.json(); })
     .then(function (data) {
@@ -430,7 +442,8 @@ function httpTransportReceive(opts) {
       }
       return [];
     })
-    .catch(function () { return []; });
+    .then(function (result) { clearTimeout(timer); return result; })
+    .catch(function (err) { clearTimeout(timer); return { ok: false, error: controller.signal.aborted ? 'hub_transport_timeout' : String((err && err.message) || err), results: [] }; });
 }
 
 function httpTransportList() {
