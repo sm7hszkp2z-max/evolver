@@ -34,6 +34,32 @@ const DEFAULT_WINDOW = 20;
 const DEFAULT_MIN_CYCLES = 5;
 const DEFAULT_VARIANCE_THRESHOLD = 0.01;
 const DEFAULT_MAX_SCAN_FILES = 4000;
+
+// --- scale-free dispersion (cycle #0116) ------------------------------------
+//
+// BAND MATH: a successful cycle's outcome.score is clamped into [0.78, 0.95]
+// by computeOutcomeScore() in src/gep/solidify.js (OUTCOME_SCORE_SUCCESS_MIN /
+// OUTCOME_SCORE_SUCCESS_MAX). The largest variance any set of values inside
+// that band can have is (0.95 - 0.78)^2 / 4 = 0.007225 -- BELOW the 0.01
+// variance threshold. So the branch "variance >= threshold ->
+// variance_above_threshold" was UNREACHABLE in production: every history
+// with enough consecutive successes was reported as stalled /
+// stable_success_plateau, no matter how much the scores actually differed.
+// The verdict was a constant, carried no information, and the selector's
+// stagnation directive force-selected an INNOVATE gene on every cycle.
+//
+// The fix is a scale-free measure of the same tail:
+//   relativeSpread = (max - min) / mean
+// It is dimensionless, so it compares like with like no matter where the
+// scores sit inside the band: identical scores -> 0, a visibly moving tail ->
+// a clearly positive value.
+const DEFAULT_PLATEAU_RELATIVE_SPREAD = 0.01;
+// The recorded score is quantised: ONE 0.01 step on a ~0.91 base is a relative
+// spread of ~0.011, which is recording noise rather than real dispersion. The
+// comparison therefore carries a small dead band, so a single quantisation
+// step stays inside the plateau band while a genuine spread (0.02 on a 0.92
+// base -> ~0.022) falls outside it.
+const PLATEAU_SPREAD_DEADBAND = 0.002;
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024;
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'coverage', '.cache', '.pytest_cache', 'logs', 'cache']);
@@ -80,6 +106,35 @@ function varianceOf(values) {
 }
 
 /**
+ * Scale-free dispersion of a sample: (max - min) / mean.
+ *
+ * Used instead of the absolute variance to decide the plateau verdict: the
+ * variance of a production success tail can never reach 0.01 (see the band
+ * math above), the relative spread can.
+ *
+ * @param {number[]} values
+ * @returns {number|null} null when the sample is empty or the mean is not > 0
+ *                        (the ratio is undefined there).
+ */
+function relativeSpreadOf(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  let sum = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const v = Number(values[i]);
+    if (!Number.isFinite(v)) continue;
+    sum += v;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (!Number.isFinite(sum) || !Number.isFinite(min) || !Number.isFinite(max)) return null;
+  const mean = sum / values.length;
+  if (!(mean > 0)) return null;
+  return (max - min) / mean;
+}
+
+/**
  * Detect a stable-success plateau in the evolution history.
  *
  * Rule (cycle #0110): the verdict is judged on the SUCCESSFUL TAIL of the
@@ -89,9 +144,18 @@ function varianceOf(values) {
  *   - fewer than minCycles successful cycles in a row at the tail ->
  *     'recent_failure' (the failure sits inside the last minCycles cycles)
  *   - otherwise the TAIL (the last `consecutive` successful cycles) is
- *     measured: the variance of the per-cycle success metric (outcome.score)
- *     >= threshold (default 0.01) -> 'variance_above_threshold', below it ->
- *     'stable_success_plateau'.
+ *     measured. The verdict is 'variance_above_threshold' when the tail
+ *     variance reaches the threshold (default 0.01) OR when the scale-free
+ *     relative spread (max - min) / mean of the tail exceeds
+ *     PLATEAU_RELATIVE_SPREAD (default 0.01, plus a small dead band for the
+ *     score quantisation); below both -> 'stable_success_plateau'.
+ *
+ * Why the relative spread (cycle #0116): a successful cycle's score lives in
+ * [0.78, 0.95], so the largest variance any production history can have is
+ * (0.95 - 0.78)^2 / 4 = 0.007225 -- below the 0.01 threshold. The variance
+ * branch was therefore unreachable and every long success run was reported as
+ * a plateau. The relative spread is dimensionless, so it can actually tell
+ * "identical scores" apart from "scores that moved".
  *
  * Judging the whole window (the old behaviour) meant that ONE failed cycle
  * anywhere in the last 20 cycles vetoed the verdict forever, so the guard
@@ -100,8 +164,9 @@ function varianceOf(values) {
  * @param {Array} history  EvolutionEvent objects (oldest first).
  * @param {object} [opts]  { window, minCycles, varianceThreshold }
  * @returns {{stalled: boolean, reason: string, consecutiveStalled: number,
- *            variance: number|null, varianceComputed: boolean, window: number,
- *            tail: number, failed: number}}
+ *            variance: number|null, varianceComputed: boolean,
+ *            relativeSpread: number|null, relativeSpreadComputed: boolean,
+ *            window: number, tail: number, failed: number}}
  */
 function detectPlateau(history, opts) {
   const o = opts || {};
@@ -122,6 +187,11 @@ function detectPlateau(history, opts) {
     // indistinguishable from a real zero variance.
     variance: null,
     varianceComputed: false,
+    // The scale-free dispersion of the same tail. Reported next to the raw
+    // variance: the variance alone cannot decide the verdict inside the
+    // success band (see the band math at the top of this file).
+    relativeSpread: null,
+    relativeSpreadComputed: false,
     window: win.length,
     tail: 0,
     failed: 0
@@ -180,7 +250,19 @@ function detectPlateau(history, opts) {
 
   result.variance = varianceOf(scores);
   result.varianceComputed = true;
-  if (result.variance >= threshold) {
+
+  // The scale-free dispersion of the very same tail.
+  result.relativeSpread = relativeSpreadOf(scores);
+  result.relativeSpreadComputed = result.relativeSpread !== null;
+
+  // The verdict (cycle #0116). The raw variance is still reported verbatim
+  // (it is what the verdict line prints), but it can no longer decide the
+  // verdict on its own: inside the success band it is always < 0.01. The
+  // relative spread is what makes the 'variance_above_threshold' branch
+  // reachable with real production scores.
+  const spreadLimit = DEFAULT_PLATEAU_RELATIVE_SPREAD + PLATEAU_SPREAD_DEADBAND;
+  const spreadTooWide = result.relativeSpreadComputed && result.relativeSpread > spreadLimit;
+  if (result.variance >= threshold || spreadTooWide) {
     result.reason = 'variance_above_threshold';
     return result;
   }
@@ -352,6 +434,13 @@ function formatVerdict(v) {
       ? false
       : (rawVariance !== null && rawVariance !== undefined && Number.isFinite(Number(rawVariance)));
     parts.push('variance=' + (measured ? Number(rawVariance).toFixed(6) : 'n/a'));
+    // The scale-free dispersion of the tail (cycle #0116). The variance line
+    // above stays byte-compatible; the spread is added next to it.
+    const rawSpread = plateau.relativeSpread;
+    const spreadMeasured = plateau.relativeSpreadComputed === false
+      ? false
+      : (rawSpread !== null && rawSpread !== undefined && Number.isFinite(Number(rawSpread)));
+    parts.push('spread=' + (spreadMeasured ? Number(rawSpread).toFixed(6) : 'n/a'));
   }
   if (v.asset && v.asset.paths && v.asset.paths.length) {
     parts.push('paths=' + v.asset.paths.join(','));
@@ -365,7 +454,10 @@ module.exports = {
   guard,
   formatVerdict,
   varianceOf,
+  relativeSpreadOf,
   DEFAULT_WINDOW,
   DEFAULT_MIN_CYCLES,
-  DEFAULT_VARIANCE_THRESHOLD
+  DEFAULT_VARIANCE_THRESHOLD,
+  DEFAULT_PLATEAU_RELATIVE_SPREAD,
+  PLATEAU_SPREAD_DEADBAND
 };

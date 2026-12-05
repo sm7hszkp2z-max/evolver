@@ -439,15 +439,15 @@
         "node validation/validate-human-intent-attribution.js"
       ],
       "schema_version": "1.6.0",
-      "source_type": "reference",
-      "reused_asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
-      "hub_asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "hub_asset_id": null,
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
-          "boost": 0.15000000000000002,
+          "boost": 0.2,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-02T17:19:47.277Z"
+          "created_at": "2026-12-05T17:19:59.874Z"
         }
       ],
       "asset_id": "sha256:5675c6acc73190d593ef60138b102e5c286c109c0e68b82e1a8597ed8489874d",
