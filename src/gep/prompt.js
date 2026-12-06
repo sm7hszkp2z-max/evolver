@@ -660,16 +660,36 @@ ACTIVE STRATEGY (Generic):
   
   // [2026-02-14] Innovation Catalyst Integration
   // If stagnation is detected, inject concrete innovation ideas into the prompt.
+  //
+  // Cycle #0118: the catalyst and the mandatory directive were decided from the
+  // RAW SIGNAL LIST. A signal list can carry a plateau marker that was never
+  // measured, so the prompt could claim "System has detected stagnation" while
+  // the StagnationGuard verdict said "ok" (cycle #0118: verdict=ok,
+  // reason=variance_above_threshold). When a guard verdict is available
+  // (production always passes one) the verdict is now the only authority for
+  // the plateau claim. Callers that pass no verdict keep the legacy
+  // signal-list behaviour, so nothing that existed before breaks.
   let innovationBlock = '';
-  const stagnationSignals = [
-      'evolution_stagnation_detected', 
-      'stable_success_plateau', 
+  const guardVerdict = (stagnationVerdict && typeof stagnationVerdict === 'object') ? stagnationVerdict : null;
+  const guardStalled = !!guardVerdict &&
+      (String(guardVerdict.verdict || '').toLowerCase() === 'stalled' || guardVerdict.stalled === true);
+  // Signals backed by real history counters: they may raise the catalyst on
+  // their own even when the guard verdict is "ok".
+  const evidencedStagnationSignals = [
       'repair_loop_detected',
       'force_innovation_after_repair_loop',
       'empty_cycle_loop_detected',
       'evolution_saturation'
   ];
-  if (uniqueSignals.some(s => stagnationSignals.includes(s))) {
+  // Legacy (no verdict) trigger list: also accepts the plateau markers.
+  const legacyStagnationSignals = [
+      'evolution_stagnation_detected',
+      'stable_success_plateau'
+  ].concat(evidencedStagnationSignals);
+  const catalystTriggered = guardVerdict
+      ? (guardStalled || uniqueSignals.some(s => evidencedStagnationSignals.includes(s)))
+      : uniqueSignals.some(s => legacyStagnationSignals.includes(s));
+  if (catalystTriggered) {
       const ideas = generateInnovationIdeas();
       if (ideas && ideas.length > 0) {
           innovationBlock = `
@@ -680,9 +700,14 @@ ${ideas.join('\n')}
   }
 
   // [2026-02-14] Strict Stagnation Directive
-  // If uniqueSignals contains 'evolution_stagnation_detected' or 'stable_success_plateau',
-  // inject a MANDATORY directive to force innovation and forbid repair/optimize if not strictly necessary.
-  if (uniqueSignals.includes('evolution_stagnation_detected') || uniqueSignals.includes('stable_success_plateau')) {
+  // "System has detected stagnation" is the one claim the prompt must never
+  // make without evidence, so it is driven by the guard verdict whenever one is
+  // available (cycle #0118). Without a verdict the legacy signal-list rule
+  // applies.
+  const directiveTriggered = guardVerdict
+      ? guardStalled
+      : (uniqueSignals.includes('evolution_stagnation_detected') || uniqueSignals.includes('stable_success_plateau'));
+  if (directiveTriggered) {
       const stagnationDirective = `
 *** CRITICAL STAGNATION DIRECTIVE ***
 System has detected stagnation (repetitive cycles or lack of progress).

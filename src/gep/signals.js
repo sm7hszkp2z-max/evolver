@@ -593,10 +593,14 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
       return !history.suppressedSignals.has(key);
     });
     if (beforeDedup > 0 && signals.length === 0) {
-      // All signals were suppressed = system is stable but stuck in a loop
-      // Force innovation
-      signals.push('evolution_stagnation_detected');
-      signals.push('stable_success_plateau');
+      // Every extracted signal was suppressed by the dedup filter. That is a
+      // bookkeeping fact, NOT a measured plateau. Only the StagnationGuard
+      // verdict (src/gep/stagnationGuard.js -> propagateStagnationSignal() in
+      // src/evolve.js) may assert a plateau. Asserting one here made the
+      // prompt contradict the guard verdict (cycle #0118: verdict=ok yet the
+      // prompt said 'System has detected stagnation'), which kept the
+      // innovation loop churning forever.
+      signals.push('signals_suppressed_all');
     }
   }
 
@@ -668,9 +672,11 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
     signals.push('force_innovation_after_repair_loop');
   }
 
-  // If no signals at all, add a default innovation signal
+  // If no signals at all, record the honest fact: there was nothing
+  // actionable to work on this cycle. A plateau is NOT implied -- only the
+  // StagnationGuard verdict may assert one (cycle #0118).
   if (signals.length === 0) {
-    signals.push('stable_success_plateau');
+    signals.push('no_actionable_signals');
   }
 
   return Array.from(new Set(signals));

@@ -937,6 +937,57 @@
         "Prove the behaviour with a regression test: quoted failures stay silent, direct failures stay loud"
       ],
       "asset_id": "sha256:9c3c0b642f40c70338fc2b07d088901c5f28c02da4902ca71cd2c678e73eaa60"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1796577025133",
+      "trigger": [
+        "external_task",
+        "signals_suppressed_all"
+      ],
+      "gene": "gene_auto_c26ae3c2",
+      "summary": "固化：gene_auto_c26ae3c2 命中信号 external_task, signals_suppressed_all，变更 2 文件 / 57 行。",
+      "confidence": 0.91,
+      "blast_radius": {
+        "files": 2,
+        "lines": 57
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.91
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_auto_c26ae3c2 (optimize) matched signals [external_task, signals_suppressed_all]. Scope: 2 file(s), 57 line(s) changed. Outcome score: 0.91. Strategy applied: Extract structured signals from logs and user instructions; Select an existing Gene by signals match (no improvisation); Estimate blast radius (files, lines) before editing and record it.",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_auto_c26ae3c2 (optimize)\n\nSignals: external_task, signals_suppressed_all\n\nStrategy:\n1. Extract structured signals from logs and user instructions\n2. Select an existing Gene by signals match (no improvisation)\n3. Estimate blast radius (files, lines) before editing and record it\n4. Apply smallest reversible patch\n5. Validate using declared validation steps; rollback on failure\n6. Solidify knowledge: append EvolutionEvent, update Gene/Capsule store\n\nScope: 2 file(s), 57 line(s)\n\nChanged files:\nsrc/gep/prompt.js\nsrc/gep/signals.js\n\nOutcome score: 0.91",
+      "diff": "diff --git a/src/gep/prompt.js b/src/gep/prompt.js\nindex 255b1286..1f549856 100644\n--- a/src/gep/prompt.js\n+++ b/src/gep/prompt.js\n@@ -660,16 +660,36 @@ ACTIVE STRATEGY (Generic):\n   \n   // [2026-02-14] Innovation Catalyst Integration\n   // If stagnation is detected, inject concrete innovation ideas into the prompt.\n+  //\n+  // Cycle #0118: the catalyst and the mandatory directive were decided from the\n+  // RAW SIGNAL LIST. A signal list can carry a plateau marker that was never\n+  // measured, so the prompt could claim \"System has detected stagnation\" while\n+  // the StagnationGuard verdict said \"ok\" (cycle #0118: verdict=ok,\n+  // reason=variance_above_threshold). When a guard verdict is available\n+  // (production always passes one) the verdict is now the only authority for\n+  // the plateau claim. Callers that pass no verdict keep the legacy\n+  // signal-list behaviour, so nothing that existed before breaks.\n   let innovationBlock = '';\n-  const stagnationSignals = [\n-      'evolution_stagnation_detected', \n-      'stable_success_plateau', \n+  const guardVerdict = (stagnationVerdict && typeof stagnationVerdict === 'object') ? stagnationVerdict : null;\n+  const guardStalled = !!guardVerdict &&\n+      (String(guardVerdict.verdict || '').toLowerCase() === 'stalled' || guardVerdict.stalled === true);\n+  // Signals backed by real history counters: they may raise the catalyst on\n+  // their own even when the guard verdict is \"ok\".\n+  const evidencedStagnationSignals = [\n       'repair_loop_detected',\n       'force_innovation_after_repair_loop',\n       'empty_cycle_loop_detected',\n       'evolution_saturation'\n   ];\n-  if (uniqueSignals.some(s => stagnationSignals.includes(s))) {\n+  // Legacy (no verdict) trigger list: also accepts the plateau markers.\n+  const legacyStagnationSignals = [\n+      'evolution_stagnation_detected',\n+      'stable_success_plateau'\n+  ].concat(evidencedStagnationSignals);\n+  const catalystTriggered = guardVerdict\n+      ? (guardStalled || uniqueSignals.some(s => evidencedStagnationSignals.includes(s)))\n+      : uniqueSignals.some(s => legacyStagnationSignals.includes(s));\n+  if (catalystTriggered) {\n       const ideas = generateInnovationIdeas();\n       if (ideas && ideas.length > 0) {\n           innovationBlock = `\n@@ -680,9 +700,14 @@ ${ideas.join('\\n')}\n   }\n \n   // [2026-02-14] Strict Stagnation Directive\n-  // If uniqueSignals contains 'evolution_stagnation_detected' or 'stable_success_plateau',\n-  // inject a MANDATORY directive to force innovation and forbid repair/optimize if not strictly necessary.\n-  if (uniqueSignals.includes('evolution_stagnation_detected') || uniqueSignals.includes('stable_success_plateau')) {\n+  // \"System has detected stagnation\" is the one claim the prompt must never\n+  // make without evidence, so it is driven by the guard verdict whenever one is\n+  // available (cycle #0118). Without a verdict the legacy signal-list rule\n+  // applies.\n+  const directiveTriggered = guardVerdict\n+      ? guardStalled\n+      : (uniqueSignals.includes('evolution_stagnation_detected') || uniqueSignals.includes('stable_success_plateau'));\n+  if (directiveTriggered) {\n       const stagnationDirective = `\n *** CRITICAL STAGNATION DIRECTIVE ***\n System has detected stagnation (repetitive cycles or lack of progress).\ndiff --git a/src/gep/signals.js b/src/gep/signals.js\nindex 238012b9..a421db57 100644\n--- a/src/gep/signals.js\n+++ b/src/gep/signals.js\n@@ -593,10 +593,14 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user\n       return !history.suppressedSignals.has(key);\n     });\n     if (beforeDedup > 0 && signals.length === 0) {\n-      // All signals were suppressed = system is stable but stuck in a loop\n-      // Force innovation\n-      signals.push('evolution_stagnation_detected');\n-      signals.push('stable_success_plateau');\n+      // Every extracted signal was suppressed by the dedup filter. That is a\n+      // bookkeeping fact, NOT a measured plateau. Only the StagnationGuard\n+      // verdict (src/gep/stagnationGuard.js -> propagateStagnationSignal() in\n+      // src/evolve.js) may assert a plateau. Asserting one here made the\n+      // prompt contradict the guard verdict (cycle #0118: verdict=ok yet the\n+      // prompt said 'System has detected stagnation'), which kept the\n+      // innovation loop churning forever.\n+      signals.push('signals_suppressed_all');\n     }\n   }\n \n@@ -668,9 +672,11 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user\n     signals.push('force_innovation_after_repair_loop');\n   }\n \n-  // If no signals at all, add a default innovation signal\n+  // If no signals at all, record the honest fact: there was nothing\n+  // actionable to work on this cycle. A plateau is NOT implied -- only the\n+  // StagnationGuard verdict may assert one (cycle #0118).\n   if (signals.length === 0) {\n-    signals.push('stable_success_plateau');\n+    signals.push('no_actionable_signals');\n   }\n \n   return Array.from(new Set(signals));\n",
+      "strategy": [
+        "Extract structured signals from logs and user instructions",
+        "Select an existing Gene by signals match (no improvisation)",
+        "Estimate blast radius (files, lines) before editing and record it",
+        "Apply smallest reversible patch",
+        "Validate using declared validation steps; rollback on failure",
+        "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
+      ],
+      "asset_id": "sha256:62fbbf889312de59df2b0db25dbe080bad32d42091f2b45cf4a017c62777083c"
     }
   ]
 }
