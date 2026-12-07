@@ -305,7 +305,10 @@ function detectRedundantAsset(assetId, opts) {
   // is already in the tree".
   const defaultIgnore = [
     __filename,
-    path.resolve(__dirname, '..', '..', 'test', 'stagnationGuard.test.js')
+    path.resolve(__dirname, '..', '..', 'test', 'stagnationGuard.test.js'),
+    // Cycle #0121: the Hub landed-asset regression test carries the
+    // re-landed asset id as a fixture. A mention is not a landing.
+    path.resolve(__dirname, '..', '..', 'test', 'hubSearchLandedAssets.test.js')
   ];
   const ignore = defaultIgnore.concat(
     Array.isArray(o.ignore) ? o.ignore.map(function (p) { return path.resolve(String(p)); }) : []

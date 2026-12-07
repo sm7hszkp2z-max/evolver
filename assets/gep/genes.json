@@ -300,15 +300,15 @@
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
-          "boost": 0.39999999999999997,
+          "boost": 0.44999999999999996,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-06T17:10:25.161Z"
+          "created_at": "2026-12-07T17:07:49.036Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
-      "source_type": "generated",
-      "reused_asset_id": null,
-      "hub_asset_id": null
+      "source_type": "reference",
+      "reused_asset_id": "sha256:52094b9fe9d1cc2f5506103a130681287dfb8739b1da37b048d05ca58a80d44a",
+      "hub_asset_id": "sha256:52094b9fe9d1cc2f5506103a130681287dfb8739b1da37b048d05ca58a80d44a"
     },
     {
       "type": "Gene",
@@ -500,6 +500,57 @@
         }
       ],
       "asset_id": "sha256:b1760895ef12525f5f04cd31b4b571a8d667ec858330e052b45612f7f305e9a5"
+    },
+    {
+      "type": "Gene",
+      "id": "gene_gep_optimize_hub_reuse_excludes_landed_assets",
+      "category": "optimize",
+      "signals_match": [
+        "asset_already_present",
+        "stable_success_plateau"
+      ],
+      "preconditions": [
+        "the Hub search-first path returns a candidate whose asset_id is already present in this repository",
+        "re-landing that asset would be an empty cycle (the stagnation guard verdict is redundant-asset / asset_already_present)",
+        "the cycle keeps recording source_type=reference with a reused_asset_id for an asset that is already in the tree"
+      ],
+      "strategy": [
+        "Ask the stagnation guard own asset scanner (detectRedundantAsset) whether a Hub candidate is already landed instead of writing a second, overlapping scanner",
+        "Skip every already-landed candidate in the Hub reuse path; keep the scoring formula, DEFAULT_MIN_REUSE_SCORE and the search-then-fetch flow untouched",
+        "Report a MISS (hit:false, reason=all_candidates_already_landed) when every candidate is already landed, so the cycle falls back to local innovation instead of recording another duplicate reference capsule",
+        "Never fabricate a reused_asset_id on a miss, and fail open when the asset scan cannot run (missing dir / unreadable file)",
+        "Keep pickBestMatch(results, threshold) backwards compatible: the exclusion is an optional third argument whose default preserves the previous behaviour",
+        "Prove the behaviour with a regression test over a temp tree and over the real ledger"
+      ],
+      "constraints": {
+        "max_files": 6,
+        "forbidden_paths": [
+          ".git",
+          "node_modules",
+          "skills/evolver",
+          "skills/feishu-evolver-wrapper"
+        ]
+      },
+      "validation": [
+        "node --test test/",
+        "node scripts/validate-modules.js ./src/gep/hubSearch ./src/gep/stagnationGuard ./src/gep/solidify",
+        "node scripts/validate-modules.js ./src/gep/selector ./src/gep/memoryGraph",
+        "node --test test/hubSearchLandedAssets.test.js"
+      ],
+      "source_type": "reference",
+      "reused_asset_id": "sha256:52094b9fe9d1cc2f5506103a130681287dfb8739b1da37b048d05ca58a80d44a",
+      "hub_asset_id": "sha256:52094b9fe9d1cc2f5506103a130681287dfb8739b1da37b048d05ca58a80d44a",
+      "summary": "Stop the Hub search-first path from re-selecting an asset this repository already landed: ask the stagnation guard asset scan, skip landed candidates, and report a miss when every candidate is already landed.",
+      "epigenetic_marks": [
+        {
+          "context": "linux/x64/v24.22.1",
+          "boost": 0.1,
+          "reason": "success_in_environment",
+          "created_at": "2026-12-07T17:02:52.310Z"
+        }
+      ],
+      "schema_version": "1.6.0",
+      "asset_id": "sha256:46fdfe0ac2f9fbde095a7ae39e1b3275730f4c051ca87a4b0a04d0e7db82c291"
     }
   ]
 }

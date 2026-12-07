@@ -12,6 +12,10 @@ const { fetchWithRetry } = require('./retry');
 const { taskMetricRecorder } = require('./metrics');
 const { logAssetCall } = require('./assetCallLog');
 const resultCache = require('./resultCache');
+// Cycle #0121: the single source of truth for "is this Hub asset already
+// present in this repository?" is the stagnation guard's asset scan. The Hub
+// reuse path calls it instead of growing a second, overlapping scanner.
+const { detectRedundantAsset } = require('./stagnationGuard');
 
 const DEFAULT_MIN_REUSE_SCORE = 0.72;
 const DEFAULT_REUSE_MODE = 'reference'; // 'direct' | 'reference'
@@ -46,17 +50,74 @@ function scoreHubResult(asset) {
 }
 
 /**
- * Pick the best matching asset above the threshold.
- * Returns { match, score, mode } or null if nothing qualifies.
+ * Is this Hub asset already present in this repository?
+ *
+ * Cycle #0121. The search-first path used to re-select an asset this repo had
+ * already landed: one generic Hub asset was matched and re-landed on 16
+ * consecutive cycles, so every cycle was an empty cycle and the stagnation
+ * plateau metric never moved.
+ *
+ * The answer comes from stagnationGuard.detectRedundantAsset() -- the existing
+ * scanner that already walks the tree for an asset id and already degrades to
+ * "not redundant" when the tree cannot be read.
+ *
+ * FAIL OPEN, ALWAYS: a missing directory, an unreadable file or a thrown
+ * error must never make the Hub search fatal. The asset is then treated as
+ * "not landed" and the cycle behaves exactly as it did before.
+ *
+ * @param {string} assetId
+ * @param {object} [opts] forwarded to detectRedundantAsset (root, ignore, ...)
+ * @returns {boolean}
  */
-function pickBestMatch(results, threshold) {
-  if (!Array.isArray(results) || results.length === 0) return null;
+function isAssetLanded(assetId, opts) {
+  const id = assetId === undefined || assetId === null ? '' : String(assetId).trim();
+  if (!id) return false;
+  try {
+    const verdict = detectRedundantAsset(id, opts || {});
+    return !!(verdict && verdict.redundant);
+  } catch (_) {
+    return false; // fail open
+  }
+}
+
+/**
+ * Score the candidates and (optionally) drop the ones this repository has
+ * already landed.
+ *
+ * The scoring formula is unchanged: the same candidates, the same scores, the
+ * same "highest scorer wins" rule. The only addition is the optional
+ * exclusion of already-landed assets.
+ *
+ * @param {Array} results  hub candidates
+ * @param {number} threshold  minimum score to qualify
+ * @param {object} [opts]  { excludeLanded: boolean, root, ignore, maxFiles, maxFileBytes }
+ * @returns {{pick: object|null, eligible: number, skippedLanded: number,
+ *            skippedLandedIds: string[], bestScore: number}}
+ */
+function selectBest(results, threshold, opts) {
+  const o = opts || {};
+  const excludeLanded = o.excludeLanded === true;
+  const out = {
+    pick: null,
+    eligible: 0,
+    skippedLanded: 0,
+    skippedLandedIds: [],
+    bestScore: 0
+  };
+  if (!Array.isArray(results) || results.length === 0) return out;
 
   let best = null;
   let bestScore = 0;
 
   for (const asset of results) {
     if (asset.status && asset.status !== 'promoted') continue;
+    // Already landed -> landing it again would be an empty cycle.
+    if (excludeLanded && isAssetLanded(asset && asset.asset_id, o)) {
+      out.skippedLanded += 1;
+      if (asset && asset.asset_id) out.skippedLandedIds.push(asset.asset_id);
+      continue;
+    }
+    out.eligible += 1;
     const s = scoreHubResult(asset);
     if (s > bestScore) {
       bestScore = s;
@@ -64,13 +125,28 @@ function pickBestMatch(results, threshold) {
     }
   }
 
-  if (!best || bestScore < threshold) return null;
+  out.bestScore = bestScore;
+  if (!best || bestScore < threshold) return out;
 
-  return {
+  out.pick = {
     match: best,
     score: Math.round(bestScore * 1000) / 1000,
     mode: getReuseMode(),
   };
+  return out;
+}
+
+/**
+ * Pick the best matching asset above the threshold.
+ * Returns { match, score, mode } or null if nothing qualifies.
+ *
+ * opts (optional, cycle #0121): { excludeLanded: true, root, ignore }.
+ * When excludeLanded is true, a candidate whose asset_id is already present
+ * in this repository is skipped. The default (no opts) keeps the pre-#0121
+ * behaviour exactly.
+ */
+function pickBestMatch(results, threshold, opts) {
+  return selectBest(results, threshold, opts).pick;
 }
 
 /**
@@ -158,17 +234,36 @@ async function hubSearchUncached(signalList, opts, hubUrl) {
       return { hit: false, reason: 'no_results' };
     }
 
-    const pick = pickBestMatch(results, threshold);
+    // Cycle #0121: a candidate this repository has already landed is not a
+    // reuse candidate -- landing it again is an empty cycle. The exclusion is
+    // driven by the stagnation guard's own asset scan, so "already landed"
+    // has exactly one source of truth in this repo.
+    const selection = selectBest(results, threshold, {
+      excludeLanded: true,
+      root: (opts && opts.root) || undefined,
+      ignore: (opts && opts.ignore) || undefined
+    });
+    const pick = selection.pick;
     if (!pick) {
+      // Every reusable candidate was already landed -> report a MISS so the
+      // cycle falls back to local innovation instead of recording another
+      // duplicate reference capsule. A reused_asset_id is never fabricated.
+      const allLanded = selection.skippedLanded > 0 && selection.eligible === 0;
+      const reason = allLanded ? 'all_candidates_already_landed' : 'below_threshold';
       logAssetCall({
         run_id: (opts && opts.run_id) || null,
         action: 'hub_search_miss',
         signals: signalList,
-        reason: 'below_threshold',
-        extra: { candidates: results.length, threshold },
+        reason: reason,
+        extra: { candidates: results.length, threshold, skipped_landed: selection.skippedLanded },
         via: 'search_then_fetch',
       });
-      return { hit: false, reason: 'below_threshold', candidates: results.length };
+      return {
+        hit: false,
+        reason: reason,
+        candidates: results.length,
+        skipped_landed: selection.skippedLanded
+      };
     }
 
     // Phase 2: fetch full payload for the selected asset only (pays for 1 asset)
@@ -241,6 +336,8 @@ module.exports = {
   hubSearch,
   scoreHubResult,
   pickBestMatch,
+  selectBest,
+  isAssetLanded,
   getReuseMode,
   getMinReuseScore,
   getHubUrl,
