@@ -9,6 +9,18 @@
 //   permanent -> other 4xx (400/401/403/404) -> short-circuit, never retried
 //   Retry-After wins over the computed delay; every delay is capped; one
 //   short "[Retry] ..." line per retry keeps the behaviour observable
+//
+// Cycle #0122 (Hub asset sha256:63dc9c5b7ecb68eaadd4069fc3d7260733421fd77823ed646018de6b858ec474):
+//   full jitter     -> the computed backoff is a random point inside [0, exp)
+//                      so clients that failed in the same instant do not retry
+//                      in the same instant (retry storms against a degraded Hub)
+//   circuit breaker -> per-host closed/open/half_open breaker; when the Hub
+//                      host degrades the call fails fast (<1ms) instead of
+//                      burning the whole retry chain (3 attempts x 8s timeout)
+//   keep-alive      -> deliberately NOT implemented: Node's global fetch
+//                      (undici) already pools connections per origin, so an
+//                      explicit https.Agent / undici Agent would only add a
+//                      dependency risk without any latency win.
 // ---------------------------------------------------------------------------
 
 const DEFAULT_ATTEMPTS = 3;
@@ -20,6 +32,12 @@ const TRANSIENT_CODES = new Set([
   'ECONNABORTED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
   'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
 ]);
+
+const DEFAULT_CIRCUIT_THRESHOLD = 3;
+const DEFAULT_CIRCUIT_COOLDOWN_MS = 30000;
+
+// Per-host circuit breaker state: host -> { state, failures, openedAt, probeInFlight }.
+const CIRCUIT_STATES = new Map();
 
 function envInt(name, fallback) {
   const raw = process.env[name];
@@ -76,6 +94,10 @@ function classifyError(err) {
   if (!err || typeof err !== 'object') {
     return { transient: false, reason: 'unknown', retryAfterMs: null };
   }
+  // Explicit marker (used by the circuit breaker fast-fail error).
+  if (err.transient === true) {
+    return { transient: true, reason: err.reason || 'transient', retryAfterMs: null };
+  }
   const status = Number(err.status || (err.response && err.response.status));
   if (Number.isFinite(status) && status > 0) {
     const headers = err.headers || (err.response && err.response.headers) || null;
@@ -101,11 +123,22 @@ function isTransientError(err) {
   return classifyError(err).transient;
 }
 
-function computeDelay(attempt, baseDelayMs, maxDelayMs, retryAfterMs) {
+// Bounded exponential backoff with FULL JITTER.
+//   Retry-After (server hint) still wins and is still capped by maxDelayMs.
+//   Otherwise exp = min(maxDelayMs, baseDelayMs * 2^(attempt-1)) and the delay
+//   is a random point inside [0, exp): never above exp, never above maxDelayMs.
+// `random` is injectable so the behaviour is deterministic under test.
+function computeDelay(attempt, baseDelayMs, maxDelayMs, retryAfterMs, random) {
   if (retryAfterMs !== null && retryAfterMs !== undefined) {
     return Math.min(Math.max(0, retryAfterMs), maxDelayMs);
   }
-  return Math.min(baseDelayMs * Math.pow(2, attempt - 1), maxDelayMs);
+  const exp = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
+  const rnd = typeof random === 'function' ? random : Math.random;
+  let value = Number(rnd());
+  if (!Number.isFinite(value)) value = 0;
+  // clamp into [0, 1) so the result is always strictly below exp
+  value = Math.min(Math.max(0, value), 1 - Number.EPSILON);
+  return Math.floor(value * exp);
 }
 
 function defaultSleep(ms) {
@@ -131,6 +164,7 @@ async function retryWithBackoff(fn, opts) {
   const isTransient = typeof o.isTransient === 'function' ? o.isTransient : isTransientError;
   const sleep = typeof o.sleep === 'function' ? o.sleep : defaultSleep;
   const onRetry = typeof o.onRetry === 'function' ? o.onRetry : defaultOnRetry;
+  const random = typeof o.random === 'function' ? o.random : Math.random;
 
   let attempt = 0;
   while (attempt < attempts) {
@@ -140,13 +174,135 @@ async function retryWithBackoff(fn, opts) {
     } catch (err) {
       if (!isTransient(err) || attempt >= attempts) throw err;
       const cls = classifyError(err);
-      const delayMs = computeDelay(attempt, baseDelayMs, maxDelayMs, cls.retryAfterMs);
+      const delayMs = computeDelay(attempt, baseDelayMs, maxDelayMs, cls.retryAfterMs, random);
       onRetry({ label: o.label || 'op', attempt, nextAttempt: attempt + 1, attempts,
         delayMs, reason: cls.reason, error: err });
       await sleep(delayMs);
     }
   }
   throw new Error('retryWithBackoff: attempts exhausted');
+}
+
+// ---------------------------------------------------------------------------
+// Per-host circuit breaker (cycle #0122)
+// ---------------------------------------------------------------------------
+// States: closed -> open -> half_open -> closed
+//   closed    : every call goes through; N consecutive TRANSIENT failures trip
+//               the breaker (default 3, env HUB_CIRCUIT_THRESHOLD)
+//   open      : calls fail fast (<1ms) without invoking the underlying fetch
+//   half_open : after the cooldown (default 30000ms, env HUB_CIRCUIT_COOLDOWN_MS)
+//               exactly one probe call is allowed through
+//   closed    : a successful call (or a successful probe) resets the counter
+// Permanent errors (HTTP 404 & friends) never trip the breaker.
+
+function circuitHostKey(url) {
+  try {
+    return new URL(String(url)).host || String(url);
+  } catch (_) {
+    return String(url || 'unknown');
+  }
+}
+
+function circuitConfig(opts) {
+  const o = opts || {};
+  const threshold = Number.isFinite(o.circuitThreshold)
+    ? Math.max(1, Math.floor(o.circuitThreshold))
+    : Math.max(1, envInt('HUB_CIRCUIT_THRESHOLD', DEFAULT_CIRCUIT_THRESHOLD));
+  const cooldownMs = Number.isFinite(o.circuitCooldownMs)
+    ? Math.max(0, o.circuitCooldownMs)
+    : envInt('HUB_CIRCUIT_COOLDOWN_MS', DEFAULT_CIRCUIT_COOLDOWN_MS);
+  return { threshold, cooldownMs };
+}
+
+function circuitEntry(host) {
+  let entry = CIRCUIT_STATES.get(host);
+  if (!entry) {
+    entry = { state: 'closed', failures: 0, openedAt: 0, probeInFlight: false };
+    CIRCUIT_STATES.set(host, entry);
+  }
+  return entry;
+}
+
+function circuitOpenError(host, detail) {
+  const err = new Error('circuit_open: ' + host + ' is failing fast (' + (detail || 'open') + ')');
+  err.code = 'circuit_open';
+  err.transient = true;
+  err.reason = 'circuit_open';
+  err.host = host;
+  return err;
+}
+
+// Decide whether the call may proceed -> { allowed, error, probe }.
+function circuitGate(host, cfg) {
+  const entry = circuitEntry(host);
+  if (entry.state === 'open') {
+    const elapsed = Date.now() - entry.openedAt;
+    if (elapsed >= cfg.cooldownMs) {
+      entry.state = 'half_open';
+      entry.probeInFlight = false;
+    } else {
+      return { allowed: false, error: circuitOpenError(host, 'cooldown') };
+    }
+  }
+  if (entry.state === 'half_open') {
+    if (entry.probeInFlight) {
+      return { allowed: false, error: circuitOpenError(host, 'probe_in_flight') };
+    }
+    entry.probeInFlight = true;
+    return { allowed: true, probe: true };
+  }
+  return { allowed: true, probe: false };
+}
+
+function circuitRecordSuccess(host) {
+  const entry = circuitEntry(host);
+  entry.state = 'closed';
+  entry.failures = 0;
+  entry.openedAt = 0;
+  entry.probeInFlight = false;
+}
+
+function circuitRecordFailure(host, cfg, err) {
+  const entry = circuitEntry(host);
+  if (!classifyError(err).transient) {
+    // Permanent failures (404 & friends) never trip the breaker. If we were
+    // probing, the host clearly answered -> close it again.
+    if (entry.state === 'half_open') circuitRecordSuccess(host);
+    return;
+  }
+  if (entry.state === 'half_open') {
+    // The probe failed -> open again and restart the cooldown.
+    entry.state = 'open';
+    entry.openedAt = Date.now();
+    entry.probeInFlight = false;
+    entry.failures = cfg.threshold;
+    return;
+  }
+  entry.failures += 1;
+  if (entry.failures >= cfg.threshold) {
+    entry.state = 'open';
+    entry.openedAt = Date.now();
+  }
+}
+
+// Test/ops helper: clear one host (or every host when host is omitted).
+function resetCircuitBreaker(host) {
+  if (host === undefined || host === null || host === '') {
+    CIRCUIT_STATES.clear();
+    return;
+  }
+  CIRCUIT_STATES.delete(circuitHostKey(host));
+}
+
+// Test/ops helper: snapshot of the breaker state.
+function getCircuitState(host) {
+  if (host === undefined || host === null || host === '') {
+    const all = {};
+    for (const [key, entry] of CIRCUIT_STATES.entries()) all[key] = Object.assign({}, entry);
+    return all;
+  }
+  const entry = CIRCUIT_STATES.get(circuitHostKey(host));
+  return entry ? Object.assign({}, entry) : null;
 }
 
 // Error carrying the HTTP status + headers so the retry layer can classify
@@ -169,19 +325,31 @@ async function fetchWithRetry(url, init, opts) {
   const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs : 8000;
   const startedAt = Date.now();
   let attemptCount = 0;
+  const doFetch = typeof o.fetchImpl === 'function' ? o.fetchImpl : (...args) => fetch(...args);
+  // Circuit breaker is keyed by host, so every current caller (taskReceiver,
+  // hubSearch) inherits it without any call-site change.
+  const breakerOn = o.circuit !== false;
+  const host = circuitHostKey(url);
+  const circuitCfg = breakerOn ? circuitConfig(o) : null;
+  let gate = null;
   try {
+    if (breakerOn) {
+      gate = circuitGate(host, circuitCfg);
+      if (!gate.allowed) throw gate.error; // fail fast, the fetch is never called
+    }
     const result = await retryWithBackoff(async () => {
       attemptCount += 1;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(o.timeoutReason || 'request_timeout'), timeoutMs);
       try {
-        const res = await fetch(url, Object.assign({}, init, { signal: controller.signal }));
+        const res = await doFetch(url, Object.assign({}, init, { signal: controller.signal }));
         if (res && !res.ok && (res.status === 429 || res.status >= 500)) throw httpError(res);
         return res;
       } finally {
         clearTimeout(timer);
       }
     }, Object.assign({}, o, { label: o.label || 'fetch' }));
+    if (breakerOn) circuitRecordSuccess(host);
     reportCompletion(o, {
       ok: true,
       status: result.value && result.value.status ? result.value.status : null,
@@ -190,6 +358,7 @@ async function fetchWithRetry(url, init, opts) {
     });
     return result.value;
   } catch (err) {
+    if (breakerOn && gate && gate.allowed) circuitRecordFailure(host, circuitCfg, err);
     reportCompletion(o, {
       ok: false,
       status: err && err.status ? err.status : null,
@@ -217,7 +386,12 @@ module.exports = {
   isTransientError,
   fetchWithRetry,
   parseRetryAfter,
+  computeDelay,
+  resetCircuitBreaker,
+  getCircuitState,
   DEFAULT_ATTEMPTS,
   DEFAULT_BASE_DELAY_MS,
   DEFAULT_MAX_DELAY_MS,
+  DEFAULT_CIRCUIT_THRESHOLD,
+  DEFAULT_CIRCUIT_COOLDOWN_MS,
 };

@@ -54,22 +54,31 @@ function netErr(code) {
     assert.strictEqual(caught, boom);
   });
 
-  await check('default backoff is 100ms -> 200ms', async () => {
+  await check('default backoff is full-jittered inside [0, exp)', async () => {
     const delays = [];
     await retryWithBackoff(async () => { throw netErr('ETIMEDOUT'); },
-      { sleep: async (ms) => { delays.push(ms); }, attempts: 3 }).catch(() => {});
-    assert.deepStrictEqual(delays, [100, 200]);
+      { sleep: async (ms) => { delays.push(ms); }, attempts: 3, random: () => 0.5 }).catch(() => {});
+    assert.deepStrictEqual(delays, [50, 100]);
+    const jittered = [];
+    await retryWithBackoff(async () => { throw netErr('ETIMEDOUT'); },
+      { sleep: async (ms) => { jittered.push(ms); }, attempts: 3 }).catch(() => {});
+    for (const d of jittered) {
+      assert.ok(d >= 0, 'jittered delay must be >= 0: ' + d);
+      assert.ok(d < 2000, 'jittered delay must stay below the cap: ' + d);
+    }
   });
 
-  await check('backoff delays are monotonic and capped', async () => {
+  await check('backoff delays stay inside the exponential bound and are capped', async () => {
     const delays = [];
     await retryWithBackoff(async () => { throw netErr('ECONNRESET'); },
       { sleep: async (ms) => { delays.push(ms); }, attempts: 4, baseDelayMs: 100, maxDelayMs: 250 }).catch(() => {});
-    assert.deepStrictEqual(delays, [100, 200, 250]);
-    for (let i = 1; i < delays.length; i++) {
-      assert.ok(delays[i] >= delays[i - 1], 'delays must be monotonic');
-    }
-    assert.ok(delays.every(d => d <= 250), 'delays must be capped');
+    assert.strictEqual(delays.length, 3);
+    const bounds = [100, 200, 250];
+    delays.forEach((d, i) => {
+      assert.ok(d >= 0, 'delay must be >= 0');
+      assert.ok(d < bounds[i], 'jittered delay ' + d + ' must be < bound ' + bounds[i]);
+      assert.ok(d <= 250, 'delays must be capped');
+    });
   });
 
   await check('Retry-After is honoured when present', async () => {
