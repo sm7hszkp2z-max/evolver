@@ -988,6 +988,58 @@
         "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
       ],
       "asset_id": "sha256:fde555641196b4c866759be7af8984033e53cff1e7b61921e016699156110304"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1796836340267",
+      "trigger": [
+        "external_task",
+        "recurring_error",
+        "recurring_errsig(3x):LLM ERROR] 429: {\"error\":{\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":"
+      ],
+      "gene": "gene_auto_c26ae3c2",
+      "summary": "固化：gene_auto_c26ae3c2 命中信号 external_task, recurring_error, recurring_errsig(3x):LLM ERROR] 429: {\"error\":{\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":，变更 2 文件 / 198 行。",
+      "confidence": 0.91,
+      "blast_radius": {
+        "files": 2,
+        "lines": 198
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.91
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_auto_c26ae3c2 (optimize) matched signals [external_task, recurring_error, recurring_errsig(3x):LLM ERROR] 429: {\"error\":{\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":]. Scope: 2 file(s), 198 line(s) changed. Outcome score: 0.91. Strategy applied: Extract structured signals from logs and user instructions; Select an existing Gene by signals match (no improvisation); Estimate blast radius (files, lines) before editing and record it.",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_auto_c26ae3c2 (optimize)\n\nSignals: external_task, recurring_error, recurring_errsig(3x):LLM ERROR] 429: {\"error\":{\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":\n\nStrategy:\n1. Extract structured signals from logs and user instructions\n2. Select an existing Gene by signals match (no improvisation)\n3. Estimate blast radius (files, lines) before editing and record it\n4. Apply smallest reversible patch\n5. Validate using declared validation steps; rollback on failure\n6. Solidify knowledge: append EvolutionEvent, update Gene/Capsule store\n\nScope: 2 file(s), 198 line(s)\n\nChanged files:\nsrc/gep/signals.js\ntest/recurringErrorEvidence.test.js\n\nOutcome score: 0.91",
+      "diff": "diff --git a/src/gep/signals.js b/src/gep/signals.js\nindex a421db57..d13f4e1f 100644\n--- a/src/gep/signals.js\n+++ b/src/gep/signals.js\n@@ -392,13 +392,32 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user\n   if (driftVerdict.live) signals.push('protocol_drift');\n \n   // --- Recurring error detection (robustness signals) ---\n-  // Count repeated identical errors -- these indicate systemic issues that need automated fixes\n+  //\n+  // A repeated error is a robustness signal ONLY when the SAME failure is\n+  // actually LIVE. This block used to run a corpus-wide regex over the raw\n+  // prose, so it counted QUOTED, already-resolved error bodies: the corpus\n+  // holds the agent OWN transcript, which replays historical provider\n+  // failures on every run (e.g.\n+  //   [LLM ERROR] 429: {\"error\":{\"message\":\"... Token Plan ...\"}}\n+  // ), and a fault that was never live kept publishing recurring_error /\n+  // recurring_errsig for ever.\n+  //\n+  // The sibling paths (log_error, errsig:) already derive their verdict from\n+  // skills/signal-hygiene. This block now counts the SAME verdict\n+  // (errorEvidence.lines), so the coarse tag, the fine signature and the\n+  // recurring counter can never disagree: when the classifier finds no live\n+  // failure in the corpus, there is no recurring_error either. A genuinely\n+  // repeated LIVE failure still fires both signals.\n   try {\n     var errorCounts = {};\n-    var errPatterns = proseCorpus.match(/(?:LLM error|\"error\"|\"status\":\\s*\"error\")[^}]{0,200}/gi) || [];\n-    for (var ep = 0; ep < errPatterns.length; ep++) {\n-      // Normalize to a short key\n-      var key = errPatterns[ep].replace(/\\s+/g, ' ').slice(0, 100);\n+    var liveErrorLines = (errorEvidence && errorEvidence.live && Array.isArray(errorEvidence.lines))\n+      ? errorEvidence.lines\n+      : [];\n+    for (var le = 0; le < liveErrorLines.length; le++) {\n+      // Normalize the live line: volatile machine state must not hide a\n+      // repetition, and the key has to stay stable across runs.\n+      var key = stripVolatileRuntimeState(liveErrorLines[le]).replace(/\\s+/g, ' ').trim().slice(0, 100);\n+      if (!key) continue;\n       errorCounts[key] = (errorCounts[key] || 0) + 1;\n     }\n     var recurringErrors = Object.entries(errorCounts).filter(function (e) { return e[1] >= 3; });\n",
+      "strategy": [
+        "Extract structured signals from logs and user instructions",
+        "Select an existing Gene by signals match (no improvisation)",
+        "Estimate blast radius (files, lines) before editing and record it",
+        "Apply smallest reversible patch",
+        "Validate using declared validation steps; rollback on failure",
+        "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
+      ],
+      "asset_id": "sha256:09415a8dd0e8a719902390f0d4691514fd599a035767f19ade1c22b7a22d2420"
     }
   ]
 }

@@ -392,13 +392,32 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
   if (driftVerdict.live) signals.push('protocol_drift');
 
   // --- Recurring error detection (robustness signals) ---
-  // Count repeated identical errors -- these indicate systemic issues that need automated fixes
+  //
+  // A repeated error is a robustness signal ONLY when the SAME failure is
+  // actually LIVE. This block used to run a corpus-wide regex over the raw
+  // prose, so it counted QUOTED, already-resolved error bodies: the corpus
+  // holds the agent OWN transcript, which replays historical provider
+  // failures on every run (e.g.
+  //   [LLM ERROR] 429: {"error":{"message":"... Token Plan ..."}}
+  // ), and a fault that was never live kept publishing recurring_error /
+  // recurring_errsig for ever.
+  //
+  // The sibling paths (log_error, errsig:) already derive their verdict from
+  // skills/signal-hygiene. This block now counts the SAME verdict
+  // (errorEvidence.lines), so the coarse tag, the fine signature and the
+  // recurring counter can never disagree: when the classifier finds no live
+  // failure in the corpus, there is no recurring_error either. A genuinely
+  // repeated LIVE failure still fires both signals.
   try {
     var errorCounts = {};
-    var errPatterns = proseCorpus.match(/(?:LLM error|"error"|"status":\s*"error")[^}]{0,200}/gi) || [];
-    for (var ep = 0; ep < errPatterns.length; ep++) {
-      // Normalize to a short key
-      var key = errPatterns[ep].replace(/\s+/g, ' ').slice(0, 100);
+    var liveErrorLines = (errorEvidence && errorEvidence.live && Array.isArray(errorEvidence.lines))
+      ? errorEvidence.lines
+      : [];
+    for (var le = 0; le < liveErrorLines.length; le++) {
+      // Normalize the live line: volatile machine state must not hide a
+      // repetition, and the key has to stay stable across runs.
+      var key = stripVolatileRuntimeState(liveErrorLines[le]).replace(/\s+/g, ' ').trim().slice(0, 100);
+      if (!key) continue;
       errorCounts[key] = (errorCounts[key] || 0) + 1;
     }
     var recurringErrors = Object.entries(errorCounts).filter(function (e) { return e[1] >= 3; });
