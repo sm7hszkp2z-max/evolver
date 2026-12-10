@@ -238,7 +238,12 @@ var REPEATED_COMMAND_THRESHOLD = 3; // identical normalized command occurrences
 // A performance incident needs an incident context. Bare words such as
 // "timeout" are configuration noise (timeout=1800, --timeout-seconds 1800,
 // timeoutSeconds, lastErrorReason=timeout) and must not fire the signal.
-var PERF_INCIDENT_RE = /\b(?:timed[\s-]?out|time[\s-]out|timeout\s+exceed(?:ed|ing)?|exceeded\s+(?:[a-z0-9_.]+\s+){0,3}timeout|oom[\s-]?kill(?:ed)?|out\s+of\s+memory|memory\s+limit\s+exceeded|high\s+cpu|cpu\s+spike|cpu\s+usage\s+above|took\s+too\s+long|latency\s+spike|high\s+latency|slow\s+response|slow\s+query|performance\s+issue|high\s+memory)\b/i;
+//
+// The vocabulary itself lives in skills/signal-hygiene, next to the error
+// policy, so that exactly ONE implementation decides both the coarse
+// perf_bottleneck tag and the live/quoted verdict (cycle #0125). It is
+// re-exported here unchanged for every module that imports it.
+var PERF_INCIDENT_RE = hygiene.PERF_INCIDENT_RE;
 
 // Normalize a command so volatile parts (numbers, temp paths, timestamps,
 // durations, uuids) do not make two runs of the same command look different.
@@ -512,7 +517,20 @@ function extractSignals({ recentSessionTranscript, todayLog, memorySnippet, user
   // nothing was slow. Require an incident context: the phrase has to
   // describe something that actually timed out, ran out of memory or became
   // slow. Genuine incidents ("cron: job execution timed out") still match.
-  if (PERF_INCIDENT_RE.test(proseCorpus)) {
+  //
+  // The corpus is quoted as often as it is live: the agent's own diagnostic
+  // commands ("grep -Eic 'heap out of memory|...'") and long-term-memory
+  // lessons about incidents that are ALREADY RESOLVED both contain incident
+  // phrases. On the cycle #0125 corpus that was 4 transcript hits + 2
+  // MEMORY.md hits and ZERO live incidents - and the signal still fired, so
+  // the optimizer gene was selected again and again.
+  //
+  // The verdict is taken PER LINE by skills/signal-hygiene: a line is live
+  // evidence only when the incident is REPORTED, not merely QUOTED. ONE
+  // verdict drives the tag, so the coarse signal and the classifier can
+  // never disagree.
+  var perfEvidence = hygiene.classifyPerfIncidentEvidence(corpusLines);
+  if (perfEvidence.live) {
     signals.push('perf_bottleneck');
   }
 

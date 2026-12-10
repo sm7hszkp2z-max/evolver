@@ -457,6 +457,157 @@ function classifyErrorEvidence(lines) {
 }
 
 // ---------------------------------------------------------------------------
+// Performance-incident evidence (cycle #0125)
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS
+// ---------------
+// perf_bottleneck used to test ONE coarse regex (PERF_INCIDENT_RE) against the
+// WHOLE prose corpus - the agent's own transcript, today's journal, MEMORY.md,
+// USER.md and the integration report. That corpus is full of QUOTED incident
+// text:
+//
+//   * the agent's own diagnostic command
+//     ("grep -Eic 'heap out of memory|FATAL ERROR:|received SIGKILL|oom-kill'")
+//     - the agent is TALKING ABOUT incidents, it is not reporting one;
+//   * long-term-memory lessons about incidents that were ALREADY RESOLVED
+//     ("- 历史失败是 ... **常驻模式**导致 job 永不结束 -> ...").
+//
+// Measured on the cycle #0125 corpus: 4 transcript hits (every one of them the
+// agent's own grep command) and 2 MEMORY.md hits (both historical lessons) -
+// ZERO live incidents - and perf_bottleneck still fired, so the intent became
+// OPTIMIZE and the optimizer gene was selected again and again.
+//
+// The error path got this treatment in cycle #0123 (classifyErrorEvidence:
+// live evidence vs quoted artifact). The perf path never did. This classifier
+// is the perf twin of that policy and answers the same question PER LINE:
+// "is this incident HAPPENING, or is this a RECORD of an incident that already
+// happened?".
+//
+// The performance-incident vocabulary lives HERE (like the error regexes) so
+// that exactly one implementation decides both the coarse perf_bottleneck tag
+// and the verdict; src/gep/signals.js re-exports it unchanged.
+var PERF_INCIDENT_RE = /\b(?:timed[\s-]?out|time[\s-]out|timeout\s+exceed(?:ed|ing)?|exceeded\s+(?:[a-z0-9_.]+\s+){0,3}timeout|oom[\s-]?kill(?:ed)?|out\s+of\s+memory|memory\s+limit\s+exceeded|high\s+cpu|cpu\s+spike|cpu\s+usage\s+above|took\s+too\s+long|latency\s+spike|high\s+latency|slow\s+response|slow\s+query|performance\s+issue|high\s+memory)\b/i;
+
+// A historical / already-resolved narration: the text talks about an incident
+// that happened in the past (and was handled), so it is a record - not
+// something that is happening now.
+var PERF_HISTORY_RE = /历史|曾经|曾出现|早前|以往|以前|常驻模式|已修复|已解决|已恢复|不再发生|previously|historically|back\s+in|used\s+to|already\s+(?:fixed|resolved|recovered)|no\s+longer/i;
+
+// An inline code span (a markdown code reference). The pattern is written
+// with \x60 so that the source itself carries no backtick.
+var CODE_SPAN_RE = /\x60[^\x60]*\x60/g;
+
+// Remove inline code spans. A phrase that only survives inside a code span is
+// quoted material, not a report.
+function stripCodeSpans(line) {
+  return String(line || '').replace(CODE_SPAN_RE, ' ');
+}
+
+// Is this line a documentation / memory-lesson bullet ("- ...", "* ...")?
+function isDocBullet(line) {
+  return /^\s*(?:[-*+\u00b7]|\d+[.)])\s+/.test(String(line || ''));
+}
+
+/**
+ * Judge one prose text for LIVE performance-incident evidence.
+ *
+ * @param {string} text
+ * @returns {{live:boolean, quoted:boolean, historical:boolean, line:string}}
+ */
+function judgePerfProse(text) {
+  var s = String(text || '');
+  var res = { live: false, quoted: false, historical: false, line: s.trim() };
+  if (!PERF_INCIDENT_RE.test(s)) return res;
+
+  // (a) A serialized JSON payload: an incident statement INSIDE the payload
+  //     is quoted. Only a statement OUTSIDE it stays live - the same rule
+  //     the error classifier uses.
+  if (hasJsonPayload(s)) {
+    var outside = stripJsonPayload(s);
+    if (!PERF_INCIDENT_RE.test(outside)) { res.quoted = true; return res; }
+    s = outside;
+  }
+
+  // (b) A quoted artifact (a serialized toolResult, a report quoting another
+  //     component's status) is a record of an incident, not a live one.
+  if (isQuotedArtifact(s)) { res.quoted = true; return res; }
+
+  // (c) A historical narration of an incident that is already handled.
+  if (PERF_HISTORY_RE.test(s)) { res.historical = true; return res; }
+
+  // (d) A documentation bullet whose incident phrase appears ONLY inside an
+  //     inline code span is a REFERENCE to an incident, not a report of one.
+  //     This is the structural difference between a long-term-memory lesson
+  //     (a bullet that quotes the incident phrase as code, in the past
+  //     tense) and a runtime diagnostic record (the incident phrase stated
+  //     in plain prose, e.g. "lastErrorReason=timeout ... timed out ...").
+  if (isDocBullet(s) && !PERF_INCIDENT_RE.test(stripCodeSpans(s))) { res.quoted = true; return res; }
+
+  res.live = true;
+  return res;
+}
+
+/**
+ * Classify the performance-incident evidence carried by a set of lines.
+ *
+ * The verdict is the single source of truth for the perf_bottleneck signal:
+ * the coarse tag is pushed ONLY when this verdict says live, so the tag and
+ * the verdict can never disagree.
+ *
+ * @param {string[]|string} lines
+ * @returns {{live:boolean, quoted:boolean, historical:boolean,
+ *            line:string|null, lines:string[], reason:string}}
+ */
+function classifyPerfIncidentEvidence(lines) {
+  var list = Array.isArray(lines) ? lines : (typeof lines === 'string' ? lines.split('\n') : []);
+  var verdict = {
+    live: false,
+    quoted: false,
+    historical: false,
+    line: null,
+    lines: [],
+    reason: 'no_perf_incident_evidence',
+  };
+
+  for (var i = 0; i < list.length; i++) {
+    var raw = list[i];
+    if (raw === null || raw === undefined) continue;
+    var line = String(raw).trim();
+    if (!line) continue;
+
+    var judged;
+    var message = parseTranscriptMessage(line);
+    if (message) {
+      // A transcript record. Only the HUMAN-VISIBLE prose of the message is
+      // a report; a tool-call argument ("grep -Eic 'heap out of memory'") or
+      // a tool result is the agent talking ABOUT incidents.
+      var role = String(message.role || '');
+      var visible = extractVisibleText(message);
+      if (role === 'toolResult' || role === 'custom') { verdict.quoted = true; continue; }
+      if (!visible || !visible.trim()) { verdict.quoted = true; continue; }
+      judged = judgePerfProse(visible);
+    } else {
+      judged = judgePerfProse(line);
+    }
+
+    if (!judged.live) {
+      if (judged.quoted) verdict.quoted = true;
+      else if (judged.historical) verdict.historical = true;
+      continue;
+    }
+    verdict.live = true;
+    verdict.lines.push(judged.line || line);
+    if (!verdict.line) verdict.line = judged.line || line;
+  }
+
+  if (verdict.live) verdict.reason = 'live_perf_incident';
+  else if (verdict.historical) verdict.reason = 'historical_incident_only';
+  else if (verdict.quoted) verdict.reason = 'quoted_incident_only';
+  return verdict;
+}
+
+// ---------------------------------------------------------------------------
 // Task safety classification (cycle #0107)
 // ---------------------------------------------------------------------------
 //
@@ -1174,6 +1325,9 @@ module.exports = {
   resolveSignal: resolveSignal,
   normalizeToken: normalizeToken,
   classifyErrorEvidence: classifyErrorEvidence,
+  PERF_INCIDENT_RE: PERF_INCIDENT_RE,
+  PERF_HISTORY_RE: PERF_HISTORY_RE,
+  classifyPerfIncidentEvidence: classifyPerfIncidentEvidence,
   classifyProtocolDrift: classifyProtocolDrift,
   isHallucinatedType: isHallucinatedType,
   isDefinitionLine: isDefinitionLine,

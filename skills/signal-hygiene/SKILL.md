@@ -261,6 +261,50 @@ real violation could be hidden behind an unrelated word. The signal had no
 provenance, and the cycle kept re-mining its own history - the same
 self-feeding loop that cycle #0098 fixed for `log_error`.
 
+### `classifyPerfIncidentEvidence(lines) -> verdict`
+
+Decides whether the corpus carries a **live performance incident** or merely
+prose / a quoted artifact. This is the single source of truth for the coarse
+`perf_bottleneck` tag in `src/gep/signals.js`.
+
+```js
+var hygiene = require('../../skills/signal-hygiene');
+
+hygiene.classifyPerfIncidentEvidence(['the worker was OOM killed']);
+// -> { live: true, quoted: false, historical: false,
+//      line: 'the worker was OOM killed',
+//      lines: [...], reason: 'live_perf_incident' }
+
+hygiene.classifyPerfIncidentEvidence([
+  "grep -Eic 'heap out of memory|FATAL ERROR:|received SIGKILL|oom-kill'",
+]);
+// -> { live: false, quoted: true, ..., reason: 'quoted_incident_only' }
+```
+
+Rules, per line:
+
+1. a **reported** incident is live evidence: "the worker was OOM killed",
+   "the process ran out of memory", "the query took too long",
+   "CPU usage above 95 percent", "latency spike on the api",
+   "cron: job execution timed out (last phase: model-call-started)";
+2. a **quoted** artifact is not: a transcript tool-call argument (the agent's
+   own diagnostic command that greps FOR incident patterns), a tool result,
+   a serialized JSON payload whose incident statement sits inside it;
+3. an **already-resolved historical** narration is not: a long-term-memory
+   lesson about an incident that was handled ("- 历史失败是 ... 常驻模式 ...
+   job execution timed out"), or a documentation bullet whose incident
+   phrase appears only inside an inline code span.
+
+Verdict fields: `live`, `quoted`, `historical`, `line` (first live line),
+`lines` (all live lines), `reason`.
+
+Why it matters: the corpus holds the agent's own transcript and MEMORY.md, so
+the coarse regex matched the agent's own diagnostic command and its
+historical lessons - 6 quoted hits and ZERO live incidents on the cycle
+#0125 corpus - and perf_bottleneck fired on every cycle, so the optimizer
+gene was selected again and again. The signal is now derived from live
+evidence only, and ONE verdict drives it.
+
 ## Self-test
 
 ```bash
