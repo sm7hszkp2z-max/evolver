@@ -57,6 +57,21 @@ function hasOpportunitySignal(signals) {
   return false;
 }
 
+// [Cycle #0126] The only non-actionable signal marker in use. A cycle
+// that observed nothing must not be dressed up as an innovation
+// opportunity: a signal producer reports what it observed, nothing else.
+var NO_ACTIONABLE_SIGNAL_MARKERS = ['no_actionable_signals'];
+
+function hasNoActionableSignal(signals) {
+  var list = Array.isArray(signals) ? signals.map(function (s) { return String(s || ''); }) : [];
+  if (list.length === 0) return false;
+  return list.every(function (s) {
+    return NO_ACTIONABLE_SIGNAL_MARKERS.some(function (marker) {
+      return s === marker || s.indexOf(marker + ':') === 0;
+    });
+  });
+}
+
 function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirective }) {
   if (hasErrorishSignal(signals)) return 'repair';
   if (driftEnabled) return 'innovate';
@@ -64,6 +79,10 @@ function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirectiv
   if (stagnationDirective) return 'innovate';
   // Auto-innovate: opportunity signals present and no errors
   if (hasOpportunitySignal(signals)) return 'innovate';
+  // [Cycle #0126] Nothing actionable was observed: the honest category
+  // is "optimize". Falling through to the strategy preset here would
+  // invent an INNOVATE work item out of the absence of evidence.
+  if (hasNoActionableSignal(signals)) return 'optimize';
   // Consult strategy preset: if the configured strategy favors innovation,
   // default to innovate instead of optimize when there is nothing specific to do.
   try {
@@ -72,6 +91,13 @@ function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirectiv
   } catch (_) {}
   return 'optimize';
 }
+
+// [Cycle #0126] Honest placeholders for a cycle that observed nothing.
+// "behavior:protocol" and "escape local optimum" describe a work item
+// that was never observed, so a signal-less cycle must not carry them.
+var NO_ACTIONABLE_TARGET = 'none:no_actionable_signals';
+var NO_ACTIONABLE_EFFECT =
+  'no actionable signal observed: no code change is justified by the evidence, so record an honest no-op';
 
 function expectedEffectFromCategory(category) {
   const c = String(category || '');
@@ -172,13 +198,19 @@ function buildMutation({
   const category = resolvedCategory.category;
   const triggerSignals = uniqStrings(signals);
 
+  // [Cycle #0126] A cycle that observed nothing must not be planned as an
+  // invented work item: the generic target/effect are placeholders, so
+  // use explicit honest ones when no gene was selected either.
+  const noActionableSignal = hasNoActionableSignal(signals) && !selectedGene;
   const base = {
     type: 'Mutation',
     id: `mut_${ts}`,
     category,
     trigger_signals: triggerSignals,
-    target: String(target || targetFromGene(selectedGene)),
-    expected_effect: String(expected_effect || expectedEffectFromCategory(category)),
+    target: String(target || (noActionableSignal ? NO_ACTIONABLE_TARGET : targetFromGene(selectedGene))),
+    expected_effect: String(
+      expected_effect || (noActionableSignal ? NO_ACTIONABLE_EFFECT : expectedEffectFromCategory(category))
+    ),
     risk_level: 'low',
   };
 
@@ -282,6 +314,7 @@ module.exports = {
   isHighRiskMutationAllowed,
   isHighRiskPersonality,
   hasOpportunitySignal,
+  hasNoActionableSignal,
   geneCategoryOf,
   resolveMutationCategory,
   mutationCategoryFromContext,

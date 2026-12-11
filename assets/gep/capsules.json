@@ -1040,6 +1040,55 @@
         "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
       ],
       "asset_id": "sha256:09415a8dd0e8a719902390f0d4691514fd599a035767f19ade1c22b7a22d2420"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1797009196860",
+      "trigger": [
+        "no_actionable_signals"
+      ],
+      "gene": "gene_gep_optimize_prompt_and_assets",
+      "summary": "固化：gene_gep_optimize_prompt_and_assets 命中信号 no_actionable_signals，变更 0 文件 / 0 行。",
+      "confidence": 0.93,
+      "blast_radius": {
+        "files": 0,
+        "lines": 0
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.93
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_gep_optimize_prompt_and_assets (optimize) matched signals [no_actionable_signals]. Scope: 0 file(s), 0 line(s) changed. Outcome score: 0.93. Strategy applied: Extract signals and determine selection rationale via Selector JSON; Prefer reusing existing Gene/Capsule; only create if no match exists; Refactor prompt assembly to embed assets (genes, capsules, parent event).",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_gep_optimize_prompt_and_assets (optimize)\n\nSignals: no_actionable_signals\n\nStrategy:\n1. Extract signals and determine selection rationale via Selector JSON\n2. Prefer reusing existing Gene/Capsule; only create if no match exists\n3. Refactor prompt assembly to embed assets (genes, capsules, parent event)\n4. Reduce noise and ambiguity; enforce strict output schema\n5. Validate by running node index.js run and ensuring no runtime errors\n6. Solidify: record EvolutionEvent, update Gene definitions, create Capsule on success\n\nScope: 0 file(s), 0 line(s)\n\nOutcome score: 0.93",
+      "strategy": [
+        "Extract signals and determine selection rationale via Selector JSON",
+        "Prefer reusing existing Gene/Capsule; only create if no match exists",
+        "Refactor prompt assembly to embed assets (genes, capsules, parent event)",
+        "Reduce noise and ambiguity; enforce strict output schema",
+        "Validate by running node index.js run and ensuring no runtime errors",
+        "Solidify: record EvolutionEvent, update Gene definitions, create Capsule on success"
+      ],
+      "asset_id": "sha256:b36bf7ec411c712c4b0bb46bd5580a8bfd106fe13bc3c6cdbc975f566c9c9869"
     }
   ]
 }

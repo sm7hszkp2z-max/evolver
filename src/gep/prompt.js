@@ -583,7 +583,15 @@ function buildGepPrompt({
   stagnationVerdict,
 }) {
   const parentValue = parentEventId ? `"${parentEventId}"` : 'null';
-  const selectedGeneId = selectedGene && selectedGene.id ? selectedGene.id : 'gene_<name>';
+  // [Cycle #0126] The prompt must never fabricate a selection.
+  // When the selector matched no gene the honest wording is
+  // "NO GENE MATCHED" -- the old placeholder "gene_<name>" read like
+  // a real gene id and told the Hand it had a work item it never got.
+  const hasSelectedGene = !!(selectedGene && selectedGene.id);
+  const selectedGeneId = hasSelectedGene ? String(selectedGene.id) : 'NO GENE MATCHED';
+  const selectionLine = hasSelectedGene
+    ? `Selected Gene "${selectedGeneId}".`
+    : 'NO GENE MATCHED.';
   // Match solidify's gene-category precedence; selectors do not normally carry intent.
   const validIntents = ['repair', 'optimize', 'innovate'];
   const promptIntent = [selectedGene && selectedGene.category, selector && selector.intent]
@@ -607,14 +615,14 @@ function buildGepPrompt({
 
   // Extract strategy from selected gene if available
   let strategyBlock = "";
-  if (selectedGene && selectedGene.strategy && Array.isArray(selectedGene.strategy)) {
+  if (hasSelectedGene && selectedGene.strategy && Array.isArray(selectedGene.strategy)) {
       strategyBlock = `
 ACTIVE STRATEGY (${selectedGeneId}):
 ${selectedGene.strategy.map((s, i) => `${i + 1}. ${s}`).join('\n')}
 ADHERE TO THIS STRATEGY STRICTLY.
 `.trim();
-  } else {
-    // Fallback strategy if no gene is selected or strategy is missing
+  } else if (hasSelectedGene) {
+    // Fallback strategy if the matched gene carries no strategy array
     strategyBlock = `
 ACTIVE STRATEGY (Generic):
 1. Analyze signals and context.
@@ -623,6 +631,10 @@ ACTIVE STRATEGY (Generic):
 4. Validate changes strictly.
 5. Solidify knowledge.
 `.trim();
+  } else {
+    // No gene matched: there is no strategy to adhere to, and rendering
+    // the generic block here would invent a work item (cycle #0126).
+    strategyBlock = '';
   }
   
   // Use intelligent truncation
@@ -718,6 +730,27 @@ Prefer implementing one of the Innovation Catalyst ideas above.
       innovationBlock += stagnationDirective;
   }
 
+  // [Cycle #0126] Selection status block.
+  // Rendered ONLY when no gene matched. The Hand must be told that both
+  // the selection and the planned mutation are placeholders, so it lands
+  // a defect it can prove from evidence or reports an honest no-op --
+  // instead of improvising a change to satisfy the cycle.
+  let selectionStatusBlock = '';
+  if (!hasSelectedGene) {
+    const observedSignals = uniqueSignals.length
+      ? uniqueSignals.map(s => String(s)).join(', ')
+      : '(none)';
+    selectionStatusBlock = [
+      'Context [Selection Status]:',
+      'NO GENE MATCHED -- the selector matched no gene for this cycle, so there is no selected work item.',
+      'Cycle signals observed: ' + observedSignals,
+      'The planned mutation target and expected effect are GENERIC PLACEHOLDERS derived from an absent selection, NOT an observed work item.',
+      'DO NOT improvise an arbitrary change to satisfy the cycle. Land only a defect you can prove from evidence in this repository (a failing test, a wrong value, a missing guard). If there is genuinely nothing to fix, report the cycle as an honest no-op instead of inventing work.',
+      '',
+      ''
+    ].join('\n');
+  }
+
   // [2026-02-14] Recent History Integration
   let historyBlock = '';
   if (recentHistory && recentHistory.length > 0) {
@@ -744,7 +777,7 @@ II. Directives & Logic
 1. Intent: ${promptIntent ? promptIntent.toUpperCase() : 'UNKNOWN'}
    Reason: ${(selector && selector.reason) ? (Array.isArray(selector.reason) ? selector.reason.join('; ') : selector.reason) : 'No reason provided.'}
 
-2. Selection: Selected Gene "${selectedGeneId}".
+2. Selection: ${selectionLine}
 ${strategyBlock}
 
 3. Execution: Apply changes (tool calls). Repair/Optimize: small/reversible. Innovate: new skills in \`skills/<name>/\`.
@@ -852,7 +885,7 @@ Final Directive: Every cycle must leave the system measurably better.
 START IMMEDIATELY WITH RAW JSON (Mutation Object first).
 DO NOT WRITE ANY INTRODUCTORY TEXT.
 
-Context [Signals]:
+${selectionStatusBlock}Context [Signals]:
 ${JSON.stringify(optimizedSignals)}
 
 Context [Env Fingerprint]:
