@@ -1300,8 +1300,26 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
     protocolViolations.push('intent_gene_mismatch:' + derivedIntent + '!=' + geneCategory);
   }
   
-  const sourceType = lastRun && lastRun.source_type ? String(lastRun.source_type) : 'generated';
-  const reusedAssetId = lastRun && lastRun.reused_asset_id ? String(lastRun.reused_asset_id) : null;
+  // [Cycle #0127] A Hub asset that carried no actionable strategy (no strategy
+  // steps and no anti_patterns) is not a reuse: there was nothing in it that
+  // could have been landed. When the runner recorded that verdict, the event,
+  // the capsule and the gene must not claim the asset was landed -- the
+  // provenance falls back to source_type 'generated' with a null
+  // reused_asset_id. An actionable asset keeps its existing behaviour.
+  const hubActionability = (lastRun && lastRun.hub_asset_actionability && typeof lastRun.hub_asset_actionability === 'object')
+    ? lastRun.hub_asset_actionability
+    : null;
+  const hubProvenance = (lastRun && lastRun.hub_asset_provenance && typeof lastRun.hub_asset_provenance === 'object')
+    ? lastRun.hub_asset_provenance
+    : null;
+  const hubAssetNotCreditable = !!(hubActionability && hubActionability.actionable === false)
+    || !!(hubProvenance && hubProvenance.credited_as_reuse === false);
+  const sourceType = hubAssetNotCreditable
+    ? 'generated'
+    : (lastRun && lastRun.source_type ? String(lastRun.source_type) : 'generated');
+  const reusedAssetId = hubAssetNotCreditable
+    ? null
+    : (lastRun && lastRun.reused_asset_id ? String(lastRun.reused_asset_id) : null);
   const reusedChainId = lastRun && lastRun.reused_chain_id ? String(lastRun.reused_chain_id) : null;
 
   // Asset provenance on the Gene itself. Solidify used to write source_type and

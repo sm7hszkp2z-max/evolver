@@ -201,6 +201,100 @@ function renderHubStrategyList(payload) {
 }
 
 /**
+ * Cycle #0127 -- Hub asset actionability.
+ *
+ * "The Hub search returned an asset" is NOT the same as "the Hub asset is a
+ * usable reference". Cycle #0127 matched
+ * sha256:99bac6c081ee3c808ceb38de9226fe00bdcebb74d5a7fc20c621793f40440cc4,
+ * whose payload carried a summary, an outcome, a trigger and one paragraph of
+ * generic boilerplate content -- but NO strategy steps and NO anti_patterns.
+ * The prompt still called it a "STRONG REFERENCE" and told the Hand to use it
+ * as its primary approach, while the rendered block carried zero strategy
+ * steps: the Hand was pointed at an "approach" that had no approach in it.
+ *
+ * An asset is ACTIONABLE only when it carries at least one real strategy step
+ * or at least one real anti-pattern. Everything else is a non-actionable
+ * match: still visible (the Hand must see what matched), but never a work
+ * item and never a reuse.
+ */
+
+/** Resolve the effective Hub payload of a capsule-like asset. */
+function hubAssetPayload(capsule) {
+  const src = capsule && typeof capsule === 'object' && !Array.isArray(capsule) ? capsule : {};
+  if (src.payload && typeof src.payload === 'object' && !Array.isArray(src.payload)) return src.payload;
+  return src;
+}
+
+/** Count the non-empty entries of a strategy / anti-pattern list. */
+function countRealSteps(list) {
+  if (!Array.isArray(list)) return 0;
+  let count = 0;
+  for (const item of list) {
+    if (typeof item === 'string') {
+      if (item.trim().length > 0) count += 1;
+      continue;
+    }
+    if (item && typeof item === 'object' && Object.keys(item).length > 0) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Decide whether a matched Hub asset carries actionable content.
+ * @param {object} payload the Hub asset payload (or the capsule wrapping it)
+ * @returns {{actionable: boolean, reason: string, strategy_steps: number, anti_patterns: number}}
+ */
+function hubAssetActionability(payload) {
+  const src = hubAssetPayload(payload);
+  const strategySteps = countRealSteps(src.strategy);
+  const antiPatterns = countRealSteps(src.anti_patterns);
+  if (strategySteps > 0) {
+    return { actionable: true, reason: 'strategy_present', strategy_steps: strategySteps, anti_patterns: antiPatterns };
+  }
+  if (antiPatterns > 0) {
+    return { actionable: true, reason: 'anti_patterns_present', strategy_steps: 0, anti_patterns: antiPatterns };
+  }
+  return { actionable: false, reason: 'no_strategy_no_anti_patterns', strategy_steps: 0, anti_patterns: 0 };
+}
+
+/**
+ * Decide the ledger provenance of a Hub hit.
+ *
+ * A Hub hit is only a reuse when the matched asset carries actionable content
+ * (see hubAssetActionability). A content-free asset is credited as
+ * source_type 'generated' with a null reused_asset_id -- a reused_asset_id is
+ * never fabricated, and an asset with nothing in it was never landed.
+ *
+ * @param {object} hubHit the Hub search result ({hit, match, asset_id, mode})
+ * @returns {{source_type: string, reused_asset_id: string|null, reused_source_node: string|null, reused_chain_id: string|null, actionable: boolean, reason: string, credited_as_reuse: boolean}}
+ */
+function hubAssetProvenance(hubHit) {
+  const hit = !!(hubHit && typeof hubHit === 'object' && hubHit.hit === true);
+  if (!hit) {
+    return {
+      source_type: 'generated',
+      reused_asset_id: null,
+      reused_source_node: null,
+      reused_chain_id: null,
+      actionable: false,
+      reason: 'no_hub_match',
+      credited_as_reuse: false
+    };
+  }
+  const actionability = hubAssetActionability(hubHit.match);
+  const credited = actionability.actionable === true;
+  return {
+    source_type: credited ? (hubHit.mode === 'direct' ? 'reused' : 'reference') : 'generated',
+    reused_asset_id: credited ? (hubHit.asset_id || null) : null,
+    reused_source_node: credited ? (hubHit.source_node_id || null) : null,
+    reused_chain_id: credited ? (hubHit.chain_id || null) : null,
+    actionable: credited,
+    reason: actionability.reason,
+    credited_as_reuse: credited
+  };
+}
+
+/**
  * Build a Hub Matched Solution block.
  */
 function buildHubMatchedBlock({ capsule }) {
@@ -217,6 +311,25 @@ function buildHubMatchedBlock({ capsule }) {
   const payloadJson = buildHubPayloadJson(payload, maxChars);
   const strategyBlock = renderHubStrategyList(payload);
   const fence = '```';
+
+  // [Cycle #0127] A matched asset that carries no strategy steps is not a
+  // reference to follow. The block stays visible (the Hand must see what
+  // matched) but it is no longer advertised as a STRONG REFERENCE, and the
+  // "use this as your primary approach" instruction is dropped.
+  const actionability = hubAssetActionability(payload);
+  if (!actionability.actionable) {
+    return [
+      'Hub Matched Solution (NON-ACTIONABLE MATCH -- this asset carries no strategy steps):',
+      '- Asset: ' + assetId + ' (' + confidence + ')',
+      '- Gene: ' + gene,
+      '- Summary: ' + summary,
+      '- Payload:',
+      fence + 'json',
+      payloadJson,
+      fence,
+      'This asset carries NO strategy steps and NO anti_patterns, so it does NOT define a work item and is NOT your primary approach. Do not implement it. Land only a defect you can prove from evidence in this repository (a failing test, a wrong value, a missing guard). If there is genuinely nothing to fix, report the cycle as an honest no-op instead of inventing work.'
+    ].join('\n').trim();
+  }
 
   return [
     'Hub Matched Solution (STRONG REFERENCE):',
@@ -559,6 +672,67 @@ function resolveStatusCycleTag(cycleId) {
   return 'unknown';
 }
 
+/**
+ * Cycle #0127 -- is a matched gene's strategy a real work item?
+ *
+ * Every gene_auto_* gene carries the same 6-step PROCESS boilerplate
+ * ("Extract structured signals from logs and user instructions", "Select an
+ * existing Gene by signals match (no improvisation)", ...). That boilerplate
+ * names no defect and no target file, so a cycle whose selector matched such
+ * a gene still has no selected work item -- the same hole cycle #0126 closed
+ * for the NO-GENE-MATCHED path, on the MATCHED path.
+ */
+const GENERIC_PROCESS_STRATEGY_STEPS = new Set([
+  'extract structured signals from logs and user instructions',
+  'select an existing gene by signals match (no improvisation)',
+  'estimate blast radius (files, lines) before editing',
+  'estimate blast radius (files, lines) before editing and record it',
+  'apply smallest reversible patch',
+  'validate using declared validation steps; rollback on failure',
+  'solidify knowledge: append evolutionevent, update gene/capsule store',
+]);
+
+const GENERIC_PROCESS_STRATEGY_MARKERS = [
+  'extract structured signals from logs',
+  'select an existing gene by signals match',
+  'estimate blast radius',
+  'apply smallest reversible patch',
+  'validate using declared validation steps',
+  'solidify knowledge: append evolutionevent',
+];
+
+function normalizeStrategyStep(step) {
+  return String(step === null || step === undefined ? '' : step)
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[.;,]+$/, '')
+    .trim();
+}
+
+/**
+ * True when the strategy names no real work item: no strategy at all, or the
+ * canonical generic process boilerplate. A strategy that names a concrete
+ * defect, target or step sequence is NOT boilerplate and stays untouched.
+ */
+function isGenericProcessStrategy(strategy) {
+  if (!Array.isArray(strategy)) return true;
+  const steps = strategy
+    .map(function (step) {
+      if (typeof step === 'string') return step;
+      if (step && typeof step === 'object') return JSON.stringify(step);
+      return '';
+    })
+    .filter(function (step) { return step.trim().length > 0; });
+  if (steps.length === 0) return true;
+  const normalized = steps.map(normalizeStrategyStep);
+  if (normalized.every(function (step) { return GENERIC_PROCESS_STRATEGY_STEPS.has(step); })) return true;
+  let markerHits = 0;
+  for (const step of normalized) {
+    if (GENERIC_PROCESS_STRATEGY_MARKERS.some(function (marker) { return step.includes(marker); })) markerHits += 1;
+  }
+  return markerHits >= Math.max(2, Math.ceil(normalized.length / 2));
+}
+
 function buildGepPrompt({
   nowIso,
   context,
@@ -745,6 +919,23 @@ Prefer implementing one of the Innovation Catalyst ideas above.
       'NO GENE MATCHED -- the selector matched no gene for this cycle, so there is no selected work item.',
       'Cycle signals observed: ' + observedSignals,
       'The planned mutation target and expected effect are GENERIC PLACEHOLDERS derived from an absent selection, NOT an observed work item.',
+      'DO NOT improvise an arbitrary change to satisfy the cycle. Land only a defect you can prove from evidence in this repository (a failing test, a wrong value, a missing guard). If there is genuinely nothing to fix, report the cycle as an honest no-op instead of inventing work.',
+      '',
+      ''
+    ].join('\n');
+  } else if (isGenericProcessStrategy(selectedGene.strategy)) {
+    // [Cycle #0127] The MATCHED path can carry the very same hole: the selector
+    // matched a gene whose strategy is the generic process boilerplate, so no
+    // defect and no target file are named and the planned mutation is a
+    // placeholder. The matched-with-a-real-strategy path stays untouched.
+    const observedSignals = uniqueSignals.length
+      ? uniqueSignals.map(s => String(s)).join(', ')
+      : '(none)';
+    selectionStatusBlock = [
+      'Context [Selection Status]:',
+      'GENE MATCHED, BUT ITS STRATEGY IS PROCESS BOILERPLATE -- the selector matched gene "' + selectedGeneId + '", but that strategy names no defect and no target file, so there is no selected work item.',
+      'Cycle signals observed: ' + observedSignals,
+      'The planned mutation target and expected effect are GENERIC PLACEHOLDERS derived from a boilerplate strategy, NOT an observed work item.',
       'DO NOT improvise an arbitrary change to satisfy the cycle. Land only a defect you can prove from evidence in this repository (a failing test, a wrong value, a missing guard). If there is genuinely nothing to fix, report the cycle as an honest no-op instead of inventing work.',
       '',
       ''
@@ -965,4 +1156,4 @@ Rules:
   return basePrompt.slice(0, maxChars) + "\n...[TRUNCATED]...";
 }
 
-module.exports = { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock, buildHubPayloadJson, buildHubPayloadView, buildLessonsBlock, buildNarrativeBlock, buildPrinciplesBlock, resolveStatusCycleTag, buildToolUsageGuardrailsBlock, buildStagnationGuardBlock };
+module.exports = { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock, buildHubPayloadJson, buildHubPayloadView, buildLessonsBlock, buildNarrativeBlock, buildPrinciplesBlock, resolveStatusCycleTag, buildToolUsageGuardrailsBlock, buildStagnationGuardBlock, hubAssetActionability, hubAssetPayload, hubAssetProvenance, isGenericProcessStrategy };

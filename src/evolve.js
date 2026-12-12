@@ -17,7 +17,7 @@ const {
   ensureAssetFiles,
 } = require('./gep/assetStore');
 const { selectGeneAndCapsule, matchPatternToSignals } = require('./gep/selector');
-const { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock } = require('./gep/prompt');
+const { buildGepPrompt, buildReusePrompt, buildHubMatchedBlock, hubAssetActionability, hubAssetProvenance } = require('./gep/prompt');
 const { projectCapsuleForPrompt, projectGeneForPrompt, projectAssetsForPrompt } = require('./gep/assets');
 const { hubSearch } = require('./gep/hubSearch');
 const stagnationGuard = require('./gep/stagnationGuard');
@@ -1419,6 +1419,22 @@ async function run() {
     hubHit = { hit: false, reason: 'exception' };
   }
 
+  // [Cycle #0127] A Hub hit is only a reuse when the matched asset actually
+  // carries actionable content. Cycle #0127 matched an asset whose payload had
+  // a summary, an outcome, a trigger and boilerplate content -- but no strategy
+  // steps and no anti_patterns -- and the ledger still credited it as a
+  // reused reference. Such an asset is NOT creditable: the run state records
+  // source_type 'generated' and reused_asset_id null, and the reason is
+  // written down so the decision is auditable.
+  const hubAssetAction = (hubHit && hubHit.hit)
+    ? hubAssetActionability(hubHit.match)
+    : { actionable: false, reason: 'no_hub_match', strategy_steps: 0, anti_patterns: 0 };
+  const hubAssetCreditable = !!(hubHit && hubHit.hit) && hubAssetAction.actionable === true;
+  const hubProvenance = hubAssetProvenance(hubHit);
+  if (hubHit && hubHit.hit && !hubAssetCreditable) {
+    console.log('[HubMatch] asset ' + (hubHit.asset_id || 'unknown') + ' carries no strategy steps (' + hubAssetAction.reason + ') -- not credited as reused');
+  }
+
   // StagnationGuard (Hub asset sha256:e8b9eca2...): the stable_success_plateau /
   // force_steady_state / evolution_saturation / empty_cycle_loop_detected signals
   // used to be written into the prompt and then ignored by everything else.
@@ -1676,10 +1692,22 @@ async function run() {
             : [],
         drift: !!IS_RANDOM_DRIFT,
         selected_by: selectedBy,
-        source_type: hubHit && hubHit.hit ? (hubHit.mode === 'direct' ? 'reused' : 'reference') : 'generated',
-        reused_asset_id: hubHit && hubHit.hit ? (hubHit.asset_id || null) : null,
-        reused_source_node: hubHit && hubHit.hit ? (hubHit.source_node_id || null) : null,
-        reused_chain_id: hubHit && hubHit.hit ? (hubHit.chain_id || null) : null,
+        // [Cycle #0127] A content-free Hub asset is not a reuse. Only an
+        // actionable asset (real strategy steps or real anti_patterns) may be
+        // credited as a reference/reuse; everything else is 'generated'.
+        source_type: hubProvenance.source_type,
+        reused_asset_id: hubProvenance.reused_asset_id,
+        reused_source_node: hubProvenance.reused_source_node,
+        reused_chain_id: hubProvenance.reused_chain_id,
+        hub_asset_provenance: hubProvenance,
+        hub_asset_actionability: (hubHit && hubHit.hit)
+          ? {
+              asset_id: hubHit.asset_id || null,
+              actionable: hubAssetAction.actionable === true,
+              reason: hubAssetAction.reason,
+              credited_as_reuse: hubAssetCreditable,
+            }
+          : null,
         stagnation_guard: stagnationVerdict,
         baseline_untracked: baselineUntracked,
         baseline_git_head: baselineHead,
@@ -1709,6 +1737,9 @@ async function run() {
         extra: {
           selected_gene_id: selectedGene && selectedGene.id ? selectedGene.id : null,
           task_id: activeTask ? (activeTask.id || activeTask.task_id || null) : null,
+          asset_actionable: hubAssetCreditable,
+          asset_actionability_reason: hubAssetAction.reason,
+          credited_as_reuse: hubAssetCreditable,
         },
       });
     }
@@ -1802,8 +1833,12 @@ ${mutationDirective}
 
   // Build the prompt: in direct-reuse mode, use a minimal reuse prompt.
   // In reference mode (or no hit), use the full GEP prompt with hub match injected.
-  const isDirectReuse = hubHit && hubHit.hit && hubHit.mode === 'direct';
-  const hubMatchedBlock = hubHit && hubHit.hit && hubHit.mode === 'reference'
+  // [Cycle #0127] A content-free asset is never applied directly either: the
+  // reuse prompt would tell the Hand to apply a solution that carries no
+  // strategy. Such a match falls back to the full prompt with the honest
+  // NON-ACTIONABLE block instead.
+  const isDirectReuse = hubHit && hubHit.hit && hubHit.mode === 'direct' && hubAssetCreditable;
+  const hubMatchedBlock = hubHit && hubHit.hit && (hubHit.mode === 'reference' || !hubAssetCreditable)
     ? buildHubMatchedBlock({ capsule: hubHit.match })
     : null;
 
@@ -1852,7 +1887,7 @@ ${mutationDirective}
       `selected_capsule: ${selectedCapsuleId ? String(selectedCapsuleId) : '(none)'}`,
       `mutation_category: ${mutation && mutation.category ? String(mutation.category) : '(none)'}`,
       `force_innovation: ${forceInnovation ? 'true' : 'false'}`,
-      `source_type: ${hubHit && hubHit.hit ? (isDirectReuse ? 'reused' : 'reference') : 'generated'}`,
+      `source_type: ${hubAssetCreditable ? (isDirectReuse ? 'reused' : 'reference') : 'generated'}`,
       `hub_reuse_mode: ${isDirectReuse ? 'direct' : hubMatchedBlock ? 'reference' : 'none'}`,
     ].join('\n');
     console.log(`[THOUGHT_PROCESS]\n${thought}\n[/THOUGHT_PROCESS]`);

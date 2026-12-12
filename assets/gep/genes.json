@@ -299,6 +299,8 @@
         "node validation/validate-skill-descriptions.js",
         "node --test test/perfIncidentEvidence.test.js",
         "node validation/validate-perf-incident-evidence.js",
+        "node --test test/hubMatchActionability.test.js",
+        "node validation/validate-hub-match-actionability.js",
         "node --test test/"
       ],
       "epigenetic_marks": [
@@ -306,13 +308,13 @@
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-10T17:17:33.906Z"
+          "created_at": "2026-12-12T17:12:53.666Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
       "source_type": "reference",
-      "reused_asset_id": "sha256:245fae82e9cc5d367720a63a7e0fffc6a5c7aa773bd287af909692b07ff63c1a",
-      "hub_asset_id": "sha256:245fae82e9cc5d367720a63a7e0fffc6a5c7aa773bd287af909692b07ff63c1a"
+      "reused_asset_id": "sha256:037aa6a47e809a2569a73c1e09d17e96e8db747be36311bec74d0d5f1a3c0f0b",
+      "hub_asset_id": "sha256:037aa6a47e809a2569a73c1e09d17e96e8db747be36311bec74d0d5f1a3c0f0b"
     },
     {
       "type": "Gene",
