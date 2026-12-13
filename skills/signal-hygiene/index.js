@@ -328,7 +328,19 @@ var QUOTED_ARTIFACT_RES = [
 ];
 
 // An already-resolved failure: the text says the problem was handled.
-var RESOLVED_RE = /\balready resolved\b|\bpreviously failed\b|\bhas been fixed\b|\bwas fixed\b|\bsuperseded\b|\bresolved after\b|已解决|已修复|已恢复/i;
+// The vocabulary must cover BOTH the English phrasing and the Chinese
+// phrasing the agent own journal actually uses (cycle #0129): a journal
+// line that says the incident HAS ENDED ("已自行结束", "已结束") or NEEDS NO
+// ACTION ("无需人工干预", "无需干预", "无需处理") is a RECORD of a past
+// incident, not a live fault. Without these, a daily note describing a
+// finished outage was mined as a live error and manufactured a repair cycle.
+var RESOLVED_RE = /\balready resolved\b|\bpreviously failed\b|\bhas been fixed\b|\bwas fixed\b|\bsuperseded\b|\bresolved after\b|已解决|已修复|已恢复|已自行结束|已结束|无需人工干预|无需干预|无需处理/i;
+
+// The CONTRADICTING case (cycle #0129): the line ALSO says the incident is
+// still happening ("仍在", "尚未", "仍未", "待处理", ...). Then the closure
+// wording must NOT downgrade it - a live fault is never silenced by a
+// sentence that also mentions a finished one.
+var UNRESOLVED_RE = /仍在|依然|尚未|仍未|未解决|未修复|未恢复|待处理|需要处理|必须处理/;
 
 // A serialized JSON object inside a line.
 var JSON_PAYLOAD_RE = /\{[\s\S]*\}/;
@@ -426,7 +438,7 @@ function classifyErrorEvidence(lines) {
     } else if (isQuotedArtifact(line)) {
       verdict.quoted = true;
       continue;
-    } else if (!isDirect && RESOLVED_RE.test(line)) {
+    } else if (!isDirect && RESOLVED_RE.test(line) && !UNRESOLVED_RE.test(line)) {
       // An already-resolved failure is a record, not a live fault. A direct
       // failure statement is never downgraded to "resolved".
       verdict.quoted = true;
@@ -1344,6 +1356,8 @@ module.exports = {
   STRONG_ERROR_RE: STRONG_ERROR_RE,
   SUCCESS_REPORT_RE: SUCCESS_REPORT_RE,
   WEAK_ERROR_RE: WEAK_ERROR_RE,
+  RESOLVED_RE: RESOLVED_RE,
+  UNRESOLVED_RE: UNRESOLVED_RE,
   SAFETY_RULES: SAFETY_RULES,
   HUB_PAYLOAD_PREFIXES: HUB_PAYLOAD_PREFIXES,
   classifyTaskSafety: classifyTaskSafety,

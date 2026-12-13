@@ -113,6 +113,57 @@ describe('error evidence -- a success report is a success', function () {
   });
 });
 
+
+// Cycle #0129: the agent own daily note line that says the incident ALREADY
+// ENDED was mined as a LIVE error. The verdict was live=true /
+// live_indirect_failure, so the cycle emitted log_error + errsig:<that note>
+// and the selector matched boilerplate instead of a real work item.
+// The line is frozen here as a fixture so the test does not depend on the
+// memory file existing.
+const RESOLVED_JOURNAL_LINE =
+  '- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，可达时照旧强制（12-13 已实证自动复原正确）；**③** `scripts/bitget_api.py` 加 DoT 兜底（`_open()`）→ DNS 再断也不会被连续打死。同时补写了 `scripts/dns_fallback.py`、`scripts/dot_proxy.py`、`scripts/with-dot-dns.sh`、`scripts/fix-dns-dot.sh`（应急用，未使用）。';
+
+describe('error evidence -- a journal line that says the incident ENDED is a record', function () {
+  it('the real note line is NOT live evidence', function () {
+    const v = hygiene.classifyErrorEvidence([RESOLVED_JOURNAL_LINE]);
+    assert.equal(v.live, false, 'a finished incident must not be live: ' + JSON.stringify(v));
+    assert.equal(v.reason, 'quoted_artifact_only');
+  });
+
+  it('the real note line does not fire log_error or an error signature', function () {
+    const r = extractSignals({ ...emptyInput, todayLog: RESOLVED_JOURNAL_LINE });
+    assert.ok(
+      !hasSignal(r, 'log_error'),
+      'a finished incident must not fire log_error: ' + JSON.stringify(r)
+    );
+    assert.ok(
+      !hasSignal(r, 'errsig:'),
+      'a finished incident must not produce an error signature: ' + JSON.stringify(r)
+    );
+    assert.equal(pickErrorSignatureLine([RESOLVED_JOURNAL_LINE]), null);
+  });
+
+  it('an UNRESOLVED journal failure is still live', function () {
+    const line = 'DNS 封锁仍在持续，采集失败：源不可达';
+    const v = hygiene.classifyErrorEvidence([line]);
+    assert.equal(v.live, true, 'an open incident must stay live: ' + JSON.stringify(v));
+    assert.equal(v.reason, 'live_indirect_failure');
+  });
+
+  it('a DIRECT failure statement wins over the resolution wording', function () {
+    const line = 'error: cannot read file（已修复）';
+    const v = hygiene.classifyErrorEvidence([line]);
+    assert.equal(v.live, true, 'a direct failure must stay live: ' + JSON.stringify(v));
+    assert.equal(v.direct, true);
+    assert.equal(v.reason, 'live_direct_failure');
+  });
+
+  it('a line that says the incident is STILL open stays live even with 已修复', function () {
+    const line = 'DNS 封锁仍未恢复，采集失败：源不可达';
+    const v = hygiene.classifyErrorEvidence([line]);
+    assert.equal(v.live, true, 'an open incident must stay live: ' + JSON.stringify(v));
+  });
+});
 describe('error evidence -- coarse tag and fine signature always agree', function () {
   const corpora = [
     STALE_TOOL_RESULT,

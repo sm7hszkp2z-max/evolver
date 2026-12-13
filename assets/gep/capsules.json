@@ -1141,6 +1141,58 @@
         "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
       ],
       "asset_id": "sha256:07c3b0bf96fceb2131d6f414207ca40e966447fb0f59fb3be20569d032af2995"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1797181799486",
+      "trigger": [
+        "external_task",
+        "log_error",
+        "errsig:- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，"
+      ],
+      "gene": "gene_auto_c26ae3c2",
+      "summary": "固化：gene_auto_c26ae3c2 命中信号 external_task, log_error, errsig:- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，，变更 3 文件 / 80 行。",
+      "confidence": 0.91,
+      "blast_radius": {
+        "files": 3,
+        "lines": 80
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.91
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_auto_c26ae3c2 (optimize) matched signals [external_task, log_error, errsig:- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，]. Scope: 3 file(s), 80 line(s) changed. Outcome score: 0.91. Strategy applied: Extract structured signals from logs and user instructions; Select an existing Gene by signals match (no improvisation); Estimate blast radius (files, lines) before editing and record it.",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_auto_c26ae3c2 (optimize)\n\nSignals: external_task, log_error, errsig:- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，\n\nStrategy:\n1. Extract structured signals from logs and user instructions\n2. Select an existing Gene by signals match (no improvisation)\n3. Estimate blast radius (files, lines) before editing and record it\n4. Apply smallest reversible patch\n5. Validate using declared validation steps; rollback on failure\n6. Solidify knowledge: append EvolutionEvent, update Gene/Capsule store\n\nScope: 3 file(s), 80 line(s)\n\nChanged files:\nskills/signal-hygiene/SKILL.md\nskills/signal-hygiene/index.js\ntest/errorEvidence.test.js\n\nOutcome score: 0.91",
+      "diff": "diff --git a/skills/signal-hygiene/SKILL.md b/skills/signal-hygiene/SKILL.md\nindex d94a8b07..54ab2cfa 100644\n--- a/skills/signal-hygiene/SKILL.md\n+++ b/skills/signal-hygiene/SKILL.md\n@@ -199,6 +199,17 @@ Rules, per line:\n 2. a **quoted** artifact is not live evidence: a serialized JSON payload (a\n    toolResult from an earlier turn), a tool-output wrapper (`**TOOLRESULT**`,\n    `\"isError\":true`), or an already-resolved failure;\n+   - \"already-resolved\" covers the English phrasing (`already resolved`,\n+     `has been fixed`, `was fixed`, `superseded`, `resolved after`) AND the\n+     Chinese phrasing the agent own journal uses: `已解决`, `已修复`,\n+     `已恢复`, `已自行结束`, `已结束`, `无需人工干预`, `无需干预`, `无需处理`.\n+     A journal line saying the incident ENDED or needs NO ACTION is a record\n+     of a past incident, not a live fault (cycle #0129);\n+   - a line that ALSO says the incident is still open (`仍在`, `尚未`, `仍未`,\n+     `待处理`, `需要处理`, ...) stays live: closure wording never silences an\n+     open fault;\n+   - a DIRECT failure statement (`error:`, `exception:`, `[error]`) always\n+     wins over any resolution wording on the same line;\n 3. a report that states the operation **succeeded** (`exec completed`,\n    `code 0`, `status=ok`) is a success, even when it quotes another\n    component's status text;\ndiff --git a/skills/signal-hygiene/index.js b/skills/signal-hygiene/index.js\nindex def58094..9d2e209b 100644\n--- a/skills/signal-hygiene/index.js\n+++ b/skills/signal-hygiene/index.js\n@@ -328,7 +328,19 @@ var QUOTED_ARTIFACT_RES = [\n ];\n \n // An already-resolved failure: the text says the problem was handled.\n-var RESOLVED_RE = /\\balready resolved\\b|\\bpreviously failed\\b|\\bhas been fixed\\b|\\bwas fixed\\b|\\bsuperseded\\b|\\bresolved after\\b|已解决|已修复|已恢复/i;\n+// The vocabulary must cover BOTH the English phrasing and the Chinese\n+// phrasing the agent own journal actually uses (cycle #0129): a journal\n+// line that says the incident HAS ENDED (\"已自行结束\", \"已结束\") or NEEDS NO\n+// ACTION (\"无需人工干预\", \"无需干预\", \"无需处理\") is a RECORD of a past\n+// incident, not a live fault. Without these, a daily note describing a\n+// finished outage was mined as a live error and manufactured a repair cycle.\n+var RESOLVED_RE = /\\balready resolved\\b|\\bpreviously failed\\b|\\bhas been fixed\\b|\\bwas fixed\\b|\\bsuperseded\\b|\\bresolved after\\b|已解决|已修复|已恢复|已自行结束|已结束|无需人工干预|无需干预|无需处理/i;\n+\n+// The CONTRADICTING case (cycle #0129): the line ALSO says the incident is\n+// still happening (\"仍在\", \"尚未\", \"仍未\", \"待处理\", ...). Then the closure\n+// wording must NOT downgrade it - a live fault is never silenced by a\n+// sentence that also mentions a finished one.\n+var UNRESOLVED_RE = /仍在|依然|尚未|仍未|未解决|未修复|未恢复|待处理|需要处理|必须处理/;\n \n // A serialized JSON object inside a line.\n var JSON_PAYLOAD_RE = /\\{[\\s\\S]*\\}/;\n@@ -426,7 +438,7 @@ function classifyErrorEvidence(lines) {\n     } else if (isQuotedArtifact(line)) {\n       verdict.quoted = true;\n       continue;\n-    } else if (!isDirect && RESOLVED_RE.test(line)) {\n+    } else if (!isDirect && RESOLVED_RE.test(line) && !UNRESOLVED_RE.test(line)) {\n       // An already-resolved failure is a record, not a live fault. A direct\n       // failure statement is never downgraded to \"resolved\".\n       verdict.quoted = true;\n@@ -1344,6 +1356,8 @@ module.exports = {\n   STRONG_ERROR_RE: STRONG_ERROR_RE,\n   SUCCESS_REPORT_RE: SUCCESS_REPORT_RE,\n   WEAK_ERROR_RE: WEAK_ERROR_RE,\n+  RESOLVED_RE: RESOLVED_RE,\n+  UNRESOLVED_RE: UNRESOLVED_RE,\n   SAFETY_RULES: SAFETY_RULES,\n   HUB_PAYLOAD_PREFIXES: HUB_PAYLOAD_PREFIXES,\n   classifyTaskSafety: classifyTaskSafety,\ndiff --git a/test/errorEvidence.test.js b/test/errorEvidence.test.js\nindex 578788ec..6f877086 100644\n--- a/test/errorEvidence.test.js\n+++ b/test/errorEvidence.test.js\n@@ -113,6 +113,57 @@ describe('error evidence -- a success report is a success', function () {\n   });\n });\n \n+\n+// Cycle #0129: the agent own daily note line that says the incident ALREADY\n+// ENDED was mined as a LIVE error. The verdict was live=true /\n+// live_indirect_failure, so the cycle emitted log_error + errsig:<that note>\n+// and the selector matched boilerplate instead of a real work item.\n+// The line is frozen here as a fixture so the test does not depend on the\n+// memory file existing.\n+const RESOLVED_JOURNAL_LINE =\n+  '- **昨日（12-13）上下文结转**：08:40 那场**持续约 8.5 小时的宿主机 DNS 封锁已自行结束**（00:13 → 08:40，无需人工干预）。期间我做了三件有长期价值的改动：**①** `scripts/fetch_zerohedge.py` 区分「取不到源」与「今天没新闻」（写显式「⚠️ 采集失败：源不可达」标记）；**②** `scripts/news_preflight.py` 加 `codex_backend_reachable()` → **端点不可达时不强制把模型改回 GPT**，可达时照旧强制（12-13 已实证自动复原正确）；**③** `scripts/bitget_api.py` 加 DoT 兜底（`_open()`）→ DNS 再断也不会被连续打死。同时补写了 `scripts/dns_fallback.py`、`scripts/dot_proxy.py`、`scripts/with-dot-dns.sh`、`scripts/fix-dns-dot.sh`（应急用，未使用）。';\n+\n+describe('error evidence -- a journal line that says the incident ENDED is a record', function () {\n+  it('the real note line is NOT live evidence', function () {\n+    const v = hygiene.classifyErrorEvidence([RESOLVED_JOURNAL_LINE]);\n+    assert.equal(v.live, false, 'a finished incident must not be live: ' + JSON.stringify(v));\n+    assert.equal(v.reason, 'quoted_artifact_only');\n+  });\n+\n+  it('the real note line does not fire log_error or an error signature', function () {\n+    const r = extractSignals({ ...emptyInput, todayLog: RESOLVED_JOURNAL_LINE });\n+    assert.ok(\n+      !hasSignal(r, 'log_error'),\n+      'a finished incident must not fire log_error: ' + JSON.stringify(r)\n+    );\n+    assert.ok(\n+      !hasSignal(r, 'errsig:'),\n+      'a finished incident must not produce an error signature: ' + JSON.stringify(r)\n+    );\n+    assert.equal(pickErrorSignatureLine([RESOLVED_JOURNAL_LINE]), null);\n+  });\n+\n+  it('an UNRESOLVED journal failure is still live', function () {\n+    const line = 'DNS 封锁仍在持续，采集失败：源不可达';\n+    const v = hygiene.classifyErrorEvidence([line]);\n+    assert.equal(v.live, true, 'an open incident must stay live: ' + JSON.stringify(v));\n+    assert.equal(v.reason, 'live_indirect_failure');\n+  });\n+\n+  it('a DIRECT failure statement wins over the resolution wording', function () {\n+    const line = 'error: cannot read file（已修复）';\n+    const v = hygiene.classifyErrorEvidence([line]);\n+    assert.equal(v.live, true, 'a direct failure must stay live: ' + JSON.stringify(v));\n+    assert.equal(v.direct, true);\n+    assert.equal(v.reason, 'live_direct_failure');\n+  });\n+\n+  it('a line that says the incident is STILL open stays live even with 已修复', function () {\n+    const line = 'DNS 封锁仍未恢复，采集失败：源不可达';\n+    const v = hygiene.classifyErrorEvidence([line]);\n+    assert.equal(v.live, true, 'an open incident must stay live: ' + JSON.stringify(v));\n+  });\n+});\n describe('error evidence -- coarse tag and fine signature always agree', function () {\n   const corpora = [\n     STALE_TOOL_RESULT,\n",
+      "strategy": [
+        "Extract structured signals from logs and user instructions",
+        "Select an existing Gene by signals match (no improvisation)",
+        "Estimate blast radius (files, lines) before editing and record it",
+        "Apply smallest reversible patch",
+        "Validate using declared validation steps; rollback on failure",
+        "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
+      ],
+      "asset_id": "sha256:f62cb3f550272012852dd91fabb661dc77fea0268f12ce5a9bf7a1e4b90633ae"
     }
   ]
 }

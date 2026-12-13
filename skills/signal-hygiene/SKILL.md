@@ -199,6 +199,17 @@ Rules, per line:
 2. a **quoted** artifact is not live evidence: a serialized JSON payload (a
    toolResult from an earlier turn), a tool-output wrapper (`**TOOLRESULT**`,
    `"isError":true`), or an already-resolved failure;
+   - "already-resolved" covers the English phrasing (`already resolved`,
+     `has been fixed`, `was fixed`, `superseded`, `resolved after`) AND the
+     Chinese phrasing the agent own journal uses: `已解决`, `已修复`,
+     `已恢复`, `已自行结束`, `已结束`, `无需人工干预`, `无需干预`, `无需处理`.
+     A journal line saying the incident ENDED or needs NO ACTION is a record
+     of a past incident, not a live fault (cycle #0129);
+   - a line that ALSO says the incident is still open (`仍在`, `尚未`, `仍未`,
+     `待处理`, `需要处理`, ...) stays live: closure wording never silences an
+     open fault;
+   - a DIRECT failure statement (`error:`, `exception:`, `[error]`) always
+     wins over any resolution wording on the same line;
 3. a report that states the operation **succeeded** (`exec completed`,
    `code 0`, `status=ok`) is a success, even when it quotes another
    component's status text;
