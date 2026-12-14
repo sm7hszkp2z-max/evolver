@@ -1343,7 +1343,7 @@ async function run() {
     } catch (e) {}
   }
   const recentCandidates = readRecentCandidates(20);
-  const capabilityCandidatesPreview = renderCandidatesPreview(recentCandidates.slice(-8), 1600);
+  const capabilityCandidatesPreview = renderCandidatesPreview(recentCandidates.slice(-8), 1600, signals);
 
   // External candidate zone (A2A receive): only surface candidates when local signals trigger them.
   // External candidates are NEVER executed directly; they must be validated and promoted first.

@@ -119,11 +119,78 @@ function extractCapabilityCandidates({ recentSessionTranscript, signals }) {
   });
 }
 
-function renderCandidatesPreview(candidates, maxChars = 1400) {
+// ---------------------------------------------------------------------------
+// Capability-candidate provenance.
+//
+// The candidate pool (assets/gep/candidates.jsonl) is append-only: every cycle
+// persists the candidates it derived and the NEXT cycle renders the last N of
+// them back into the GEP prompt. The signal payload frozen into `shape.params`
+// at creation time can therefore be days old.
+//
+// Cycle #0131 got it wrong: a candidate created 2026-12-12, whose frozen signals
+// were ["external_task","log_error","errsig:..."], was rendered under the title
+// "Repair recurring runtime errors" as if it were the current work item, even
+// though the current cycle's signals were ["external_task","no_actionable_signals"]
+// and that error signature had already been removed from the signal extractor.
+//
+// Rule: a candidate is LIVE for the current cycle only when EVERY signal it
+// captured is still present in the current cycle's signal set. A candidate that
+// carries at least one signal the current cycle does not have is HISTORICAL:
+// it is still shown (title + evidence carry real information) but it is marked
+// as historical and its stale signal list is no longer advertised as the
+// current cycle's params.
+//
+// Back-compat: when the current signals are not supplied, the rendering stays
+// byte-identical to the previous behaviour.
+// ---------------------------------------------------------------------------
+
+function candidateOwnSignals(candidate) {
+  if (!candidate || !Array.isArray(candidate.signals)) return [];
+  return candidate.signals.filter(s => typeof s === 'string' && s.length > 0);
+}
+
+function isLiveForSignals(candidate, currentSignals) {
+  const own = candidateOwnSignals(candidate);
+  if (!own.length) return true;
+  const current = new Set(
+    (Array.isArray(currentSignals) ? currentSignals : []).filter(s => typeof s === 'string' && s.length > 0)
+  );
+  // Every signal the candidate captured must still be present this cycle.
+  // A shared generic signal (e.g. "external_task") alone does NOT make a
+  // candidate live -- otherwise a stale error candidate keeps looking current
+  // forever, which is exactly the signal echo this rule removes.
+  return own.every(s => current.has(s));
+}
+
+function candidateDateLabel(candidate) {
+  const created = candidate && candidate.created_at ? String(candidate.created_at) : '';
+  const m = created.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (m) return m[1];
+  return created ? created.slice(0, 24) : 'unknown date';
+}
+
+function renderCandidatesPreview(candidates, maxChars = 1400, currentSignals = null) {
   const list = Array.isArray(candidates) ? candidates : [];
+  const current = Array.isArray(currentSignals)
+    ? currentSignals
+    : (currentSignals && typeof currentSignals === 'object' && Array.isArray(currentSignals.signals)
+        ? currentSignals.signals
+        : null);
   const lines = [];
   for (const c of list) {
     const s = c && c.shape ? c.shape : {};
+    const historical = current !== null && !isLiveForSignals(c, current);
+    if (historical) {
+      const dateLabel = candidateDateLabel(c);
+      lines.push(`- ${c.id}: ${c.title} [HISTORICAL - captured ${dateLabel} - signals not present in this cycle]`);
+      lines.push(`  - input: ${s.input || ''}`);
+      lines.push(`  - output: ${s.output || ''}`);
+      lines.push(`  - invariants: ${s.invariants || ''}`);
+      lines.push(`  - params: (historical - signals captured ${dateLabel} - not present in this cycle)`);
+      lines.push(`  - failure_points: ${s.failure_points || ''}`);
+      if (s.evidence) lines.push(`  - evidence: ${s.evidence}`);
+      continue;
+    }
     lines.push(`- ${c.id}: ${c.title}`);
     lines.push(`  - input: ${s.input || ''}`);
     lines.push(`  - output: ${s.output || ''}`);
