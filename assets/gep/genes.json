@@ -310,13 +310,13 @@
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-14T17:09:05.529Z"
+          "created_at": "2026-12-15T17:08:19.871Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
-      "source_type": "generated",
-      "reused_asset_id": null,
-      "hub_asset_id": null
+      "source_type": "reference",
+      "reused_asset_id": "sha256:2c87c69543187898d698b93953787bccb68856d04faf0ab22666cad8e40299dd",
+      "hub_asset_id": "sha256:2c87c69543187898d698b93953787bccb68856d04faf0ab22666cad8e40299dd"
     },
     {
       "type": "Gene",

@@ -10,6 +10,13 @@ const fs = require('fs');
 const path = require('path');
 const { getNodeId, getHubNodeSecret } = require('./a2aProtocol');
 const { logAssetCall } = require('./assetCallLog');
+// Cycle #0133 (Hub asset sha256:2c87c69543187898d698b93953787bccb68856d04faf0ab22666cad8e40299dd):
+// the review submission was the last Hub A2A call site that still used a raw
+// fetch() plus a single 10s AbortController. It now goes through the shared
+// fetchWithRetry(), so a transient failure is retried instead of losing the
+// review, and the per-host circuit breaker can fail fast instead of burning
+// the full timeout on every cycle while the Hub is degraded.
+const { fetchWithRetry } = require('./retry');
 
 const REVIEW_HISTORY_FILE = path.join(
   require('./paths').getEvolutionDir(),
@@ -17,6 +24,9 @@ const REVIEW_HISTORY_FILE = path.join(
 );
 
 const REVIEW_HISTORY_MAX_ENTRIES = 500;
+
+// Per-attempt timeout for the review POST (cycle #0133).
+const REVIEW_TIMEOUT_MS = 10000;
 
 function _loadReviewHistory() {
   try {
@@ -104,6 +114,35 @@ function getHubUrl() {
   return (process.env.A2A_HUB_URL || '').replace(/\/+$/, '');
 }
 
+// Map a thrown error from fetchWithRetry() onto a review failure reason.
+//   circuit_open -> the per-host breaker failed the call fast
+//   http_<code>  -> the Hub answered with 429/5xx after the retries ran out
+//   timeout      -> our own per-attempt AbortController timeout fired
+//   fetch_error  -> everything else (connection reset, DNS failure, ...)
+async function _classifyFailure(err) {
+  if (!err) return 'fetch_error';
+  if (err.code === 'circuit_open') return 'circuit_open';
+
+  var status = err.status || (err.response && err.response.status) || null;
+  if (status) {
+    var body = {};
+    try {
+      if (err.response && typeof err.response.json === 'function') {
+        body = (await err.response.json()) || {};
+      }
+    } catch (_) {
+      body = {};
+    }
+    var code = (body && (body.error || body.code)) || null;
+    if (code) return String(code);
+    return 'http_' + status;
+  }
+
+  var text = String(err.message || err);
+  if (err.name === 'AbortError' || /timeout/i.test(text)) return 'timeout';
+  return 'fetch_error';
+}
+
 async function submitHubReview({
   reusedAssetId,
   sourceType,
@@ -113,6 +152,11 @@ async function submitHubReview({
   blast,
   constraintCheck,
   runId,
+  // Injected for tests (cycle #0133). The production defaults are the real
+  // global fetch and a 10s per-attempt timeout.
+  fetchImpl,
+  timeoutMs,
+  retryOptions,
 }) {
   var hubUrl = getHubUrl();
   if (!hubUrl) return { submitted: false, reason: 'no_hub_url' };
@@ -147,17 +191,17 @@ async function submitHubReview({
     content: content,
   });
 
-  try {
-    var controller = new AbortController();
-    var timer = setTimeout(function () { controller.abort('hub_review_timeout'); }, 10000);
+  var retryOpts = Object.assign({}, retryOptions || {});
+  retryOpts.label = 'hub_review';
+  retryOpts.timeoutMs = Number.isFinite(timeoutMs) ? timeoutMs : REVIEW_TIMEOUT_MS;
+  if (typeof fetchImpl === 'function') retryOpts.fetchImpl = fetchImpl;
 
-    var res = await fetch(endpoint, {
+  try {
+    var res = await fetchWithRetry(endpoint, {
       method: 'POST',
       headers: headers,
       body: body,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    }, retryOpts);
 
     if (res.ok) {
       _markReviewed(reusedAssetId, rating, true);
@@ -189,15 +233,19 @@ async function submitHubReview({
     });
     return { submitted: false, reason: errCode, rating: rating };
   } catch (err) {
-    var reason = err.name === 'AbortError' ? 'timeout' : 'fetch_error';
-    console.log('[HubReview] Failed (non-fatal, ' + reason + '): ' + err.message);
+    // fetchWithRetry() throws when the attempts are exhausted: an HTTP 429/5xx
+    // answer, a network error, our own timeout or an open circuit. Every one
+    // of them is non-fatal for the cycle - the review is simply not submitted.
+    var reason = await _classifyFailure(err);
+    var message = err && err.message ? err.message : String(err);
+    console.log('[HubReview] Failed (non-fatal, ' + reason + '): ' + message);
     logAssetCall({
       run_id: runId || null,
       action: 'hub_review_failed',
       asset_id: reusedAssetId,
-      extra: { rating: rating, reason: reason, error: err.message },
+      extra: { rating: rating, reason: reason, error: message },
     });
-    return { submitted: false, reason: reason, error: err.message };
+    return { submitted: false, reason: reason, error: message };
   }
 }
 
