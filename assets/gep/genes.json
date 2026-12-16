@@ -303,20 +303,23 @@
         "node validation/validate-hub-match-actionability.js",
         "node --test test/",
         "node --test test/candidateSignalProvenance.test.js",
-        "node validation/validate-candidate-signal-provenance.js"
+        "node validation/validate-candidate-signal-provenance.js",
+        "node scripts/validate-modules.js ./src/gep/hubSearch ./src/gep/stagnationGuard",
+        "node --test test/landedAssetBatch.test.js",
+        "node validation/validate-landed-asset-batch.js"
       ],
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
-          "boost": 0.5,
+          "boost": 0.45,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-15T17:08:19.871Z"
+          "created_at": "2026-12-16T17:15:11.624Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
       "source_type": "reference",
-      "reused_asset_id": "sha256:2c87c69543187898d698b93953787bccb68856d04faf0ab22666cad8e40299dd",
-      "hub_asset_id": "sha256:2c87c69543187898d698b93953787bccb68856d04faf0ab22666cad8e40299dd"
+      "reused_asset_id": "sha256:4b1373ca0d011133a375efb29bfb93dff4fd71ae57639e4df727fc91ee022bc1",
+      "hub_asset_id": "sha256:4b1373ca0d011133a375efb29bfb93dff4fd71ae57639e4df727fc91ee022bc1"
     },
     {
       "type": "Gene",

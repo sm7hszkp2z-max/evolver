@@ -15,7 +15,7 @@ const resultCache = require('./resultCache');
 // Cycle #0121: the single source of truth for "is this Hub asset already
 // present in this repository?" is the stagnation guard's asset scan. The Hub
 // reuse path calls it instead of growing a second, overlapping scanner.
-const { detectRedundantAsset } = require('./stagnationGuard');
+const { detectRedundantAsset, detectLandedAssets } = require('./stagnationGuard');
 
 const DEFAULT_MIN_REUSE_SCORE = 0.72;
 const DEFAULT_REUSE_MODE = 'reference'; // 'direct' | 'reference'
@@ -106,13 +106,43 @@ function selectBest(results, threshold, opts) {
   };
   if (!Array.isArray(results) || results.length === 0) return out;
 
+  // Cycle #0134: ONE tree walk answers "already landed?" for EVERY candidate.
+  // Before this change each candidate ran its own full-tree scan (20 Hub
+  // candidates -> 20 walks -> 666 ms of the 1723 ms hubSearch latency).
+  let landedMap = null;
+  if (excludeLanded) {
+    const ids = [];
+    for (const asset of results) {
+      const raw = asset && asset.asset_id;
+      const id = raw === undefined || raw === null ? '' : String(raw).trim();
+      if (!id) continue;
+      if (ids.indexOf(id) === -1) ids.push(id);
+    }
+    if (ids.length > 0) {
+      try {
+        const batch = detectLandedAssets(ids, o);
+        if (batch && batch.landed) landedMap = batch.landed;
+      } catch (_) {
+        landedMap = null; // fail open: nothing counts as landed
+      }
+    }
+  }
+
+  function isLanded(assetId) {
+    const raw = assetId === undefined || assetId === null ? '' : String(assetId).trim();
+    if (!raw || !landedMap) return false;
+    if (!Object.prototype.hasOwnProperty.call(landedMap, raw)) return false;
+    const verdict = landedMap[raw];
+    return !!(verdict && verdict.redundant);
+  }
+
   let best = null;
   let bestScore = 0;
 
   for (const asset of results) {
     if (asset.status && asset.status !== 'promoted') continue;
     // Already landed -> landing it again would be an empty cycle.
-    if (excludeLanded && isAssetLanded(asset && asset.asset_id, o)) {
+    if (excludeLanded && isLanded(asset && asset.asset_id)) {
       out.skippedLanded += 1;
       if (asset && asset.asset_id) out.skippedLandedIds.push(asset.asset_id);
       continue;
