@@ -23,6 +23,9 @@ const { computeAssetId } = require('./contentHash');
 const { captureEnvFingerprint } = require('./envFingerprint');
 const os = require('os');
 const { getDeviceId } = require('./deviceId');
+// Cycle #0135: the Hub publish transport joins the shared retry policy
+// (bounded full-jitter backoff + per-host circuit breaker) of src/gep/retry.js.
+const { fetchWithRetry, classifyError } = require('./retry');
 
 const PROTOCOL_NAME = 'gep-a2a';
 const PROTOCOL_VERSION = '1.0.0';
@@ -367,22 +370,93 @@ function extractHubError(data, bodyText, statusText) {
   return String(statusText || 'http_error');
 }
 
+// ---------------------------------------------------------------------------
+// Hub publish transport helpers (cycle #0135)
+// ---------------------------------------------------------------------------
+// A publish is an external_task flow: the Hub is a remote dependency that can
+// answer 5xx / 429 or reset the connection at any moment. The shared retry
+// policy (src/gep/retry.js) classifies the failures; the publish contract is
+// kept on top of it so no caller has to change.
+
+// Retryable for the publish: 5xx, 429 and network errors. Our OWN timeout is
+// not retryable - it already burned the whole per-call budget, and retrying it
+// would multiply the publish deadline by the attempt count.
+function isHubPublishTransient(err) {
+  var cls = classifyError(err);
+  if (cls.reason === 'timeout') return false;
+  return cls.transient;
+}
+
+// Did the failure come from OUR timeout (not from a network timeout)?
+function isHubPublishTimeout(err) {
+  if (err === 'hub_transport_timeout') return true;
+  if (!err || typeof err !== 'object') return false;
+  if (err.reason === 'hub_transport_timeout') return true;
+  return String(err.message || '').indexOf('hub_transport_timeout') !== -1;
+}
+
+// Map a thrown transport error onto the publish contract: always a RESOLVED
+// { ok:false, ... } object, never a rejected promise.
+async function mapHubPublishError(err) {
+  if (isHubPublishTimeout(err)) return { ok: false, error: 'hub_transport_timeout' };
+  var status = (err && typeof err === 'object' && Number.isFinite(Number(err.status))) ? Number(err.status) : null;
+  var bodyText = '';
+  var res = (err && typeof err === 'object') ? err.response : null;
+  // A retryable status whose attempts ran out still carries the Hub body in
+  // the unread Response, so the Hub error code stays visible to the caller.
+  if (res && typeof res.text === 'function') {
+    try { bodyText = String(await res.text()); } catch (e) { bodyText = ''; }
+  }
+  var data = null;
+  var parsed = false;
+  if (bodyText.trim()) {
+    try { data = JSON.parse(bodyText); parsed = true; } catch (e) { parsed = false; }
+  }
+  if (status !== null) {
+    return {
+      ok: false,
+      status: status,
+      error: extractHubError(data, bodyText, (err && err.statusText) || ''),
+      response: parsed ? data : { raw: bodyText.slice(0, 1000) },
+    };
+  }
+  return { ok: false, error: String((err && err.message) || err) };
+}
+
 function httpTransportSend(message, opts) {
-  var hubUrl = (opts && opts.hubUrl) || process.env.A2A_HUB_URL;
+  var o = opts || {};
+  var hubUrl = o.hubUrl || process.env.A2A_HUB_URL;
   if (!hubUrl) return { ok: false, error: 'A2A_HUB_URL not set' };
   var endpoint = hubUrl.replace(/\/+$/, '') + '/a2a/' + message.message_type;
   var body = JSON.stringify(message);
-  var timeoutMs = Number((opts && opts.timeoutMs) || process.env.HUB_TRANSPORT_TIMEOUT_MS);
+  var timeoutMs = Number(o.timeoutMs || process.env.HUB_TRANSPORT_TIMEOUT_MS);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = 15000;
-  var startedAt = Date.now(), controller = new AbortController();
-  var timer = setTimeout(function () { controller.abort('hub_transport_timeout'); }, timeoutMs);
+  var startedAt = Date.now();
   var record = require('./metrics').taskMetricRecorder('hub_publish', null);
-  return fetch(endpoint, {
+  // Cycle #0135 (Hub asset sha256:c078096fc7b5849be9b106c3de49f4f93367e555bbe70f09805ee8b160b146d9):
+  // the publish was the LAST Hub A2A POST still using a single raw fetch(). A
+  // transient 5xx / 429 / connection reset lost the publish outright, the
+  // per-host circuit breaker could not fail fast while the Hub was degraded
+  // (every publish burned the full timeout) and the metric hardcoded
+  // retry_count: 0. It now joins the shared policy of src/gep/retry.js and
+  // reports the REAL retry count. The publish contract itself is unchanged.
+  var retryInfo = { retryCount: 0 };
+  var retryOpts = {
+    timeoutMs: timeoutMs,
+    label: 'hub_publish',
+    timeoutReason: 'hub_transport_timeout',
+    // Our own timeout is NOT retryable: retry.js classifies an abort as
+    // transient ('timeout'), which would multiply the publish deadline by the
+    // attempt count. 5xx / 429 / network errors stay retryable.
+    isTransient: isHubPublishTransient,
+    onComplete: function (info) { retryInfo.retryCount = Number(info && info.retryCount) || 0; },
+  };
+  if (typeof o.fetchImpl === 'function') retryOpts.fetchImpl = o.fetchImpl;
+  return fetchWithRetry(endpoint, {
     method: 'POST',
     headers: buildHubHeaders(),
     body: body,
-    signal: controller.signal,
-  })
+  }, retryOpts)
     .then(function (res) {
       // The Hub answers 4xx when the payload violates its contract (for
       // example blast_radius.files must be >= 1). Reading the body without
@@ -414,8 +488,14 @@ function httpTransportSend(message, opts) {
         return { ok: true, response: data, status: res.status };
       });
     })
-    .catch(function (err) { return { ok: false, error: controller.signal.aborted ? 'hub_transport_timeout' : String((err && err.message) || err) }; })
-    .then(function (result) { clearTimeout(timer); record({ ok: !!result.ok, status: result.status, durationMs: Date.now() - startedAt, retryCount: 0, error: result.error || null }); return result; });
+    .catch(function (err) { return mapHubPublishError(err); })
+    .then(function (result) {
+      // duration_ms is the real latency of the whole call (retries included) and
+      // retry_count is the real number of retries, not a hardcoded 0.
+      var elapsed = Date.now() - startedAt;
+      record({ ok: !!result.ok, status: result.status, durationMs: elapsed > 0 ? elapsed : 1, retryCount: retryInfo.retryCount, error: result.error || null });
+      return result;
+    });
 }
 
 function httpTransportReceive(opts) {
