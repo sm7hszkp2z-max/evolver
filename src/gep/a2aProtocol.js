@@ -25,7 +25,7 @@ const os = require('os');
 const { getDeviceId } = require('./deviceId');
 // Cycle #0135: the Hub publish transport joins the shared retry policy
 // (bounded full-jitter backoff + per-host circuit breaker) of src/gep/retry.js.
-const { fetchWithRetry, classifyError } = require('./retry');
+const { fetchWithRetry, classifyError, parseRetryAfter } = require('./retry');
 
 const PROTOCOL_NAME = 'gep-a2a';
 const PROTOCOL_VERSION = '1.0.0';
@@ -543,6 +543,7 @@ var _pendingCommitmentUpdates = [];
 var _cachedHubNodeSecret = null;
 var _heartbeatIntervalMs = 0;
 var _heartbeatRunning = false;
+var _heartbeatNextDelayMs = 0;
 
 var NODE_SECRET_FILE = path.join(NODE_ID_DIR, 'node_secret');
 
@@ -619,6 +620,9 @@ function _scheduleNextHeartbeat(delayMs) {
   if (!_heartbeatRunning) return;
   if (_heartbeatTimer) clearTimeout(_heartbeatTimer);
   var delay = delayMs || _heartbeatIntervalMs;
+  // The scheduled delay stays observable, so a test can prove that a rate
+  // limited Hub really pushes the next heartbeat further into the future.
+  _heartbeatNextDelayMs = delay;
   _heartbeatTimer = setTimeout(function () {
     if (!_heartbeatRunning) return;
     sendHeartbeat().catch(function () {});
@@ -627,8 +631,40 @@ function _scheduleNextHeartbeat(delayMs) {
   if (_heartbeatTimer.unref) _heartbeatTimer.unref();
 }
 
-function sendHeartbeat() {
-  var hubUrl = getHubUrl();
+// ---------------------------------------------------------------------------
+// Hub heartbeat transport (cycle #0136)
+// ---------------------------------------------------------------------------
+// The heartbeat is the highest-frequency outbound Hub call in the process
+// (default interval: 6 minutes). It used a bare fetch() with ONE attempt and
+// ONE timeout, so a single transient network error / HTTP 5xx / 429 silently
+// dropped that heartbeat: the node looked dead to the Hub and its task
+// assignments could lapse. It now joins the shared policy of src/gep/retry.js
+// (bounded full-jitter backoff + per-host circuit breaker) that the Hub review
+// submission joined in cycle #0133 and the A2A publish joined in cycle #0135.
+//
+// 'cache + batch' does NOT apply here: the heartbeat is a POST that carries
+// live node state and its body already batches the commitment updates.
+
+// Retryable for the heartbeat: 5xx, 429 and network errors. Our OWN timeout is
+// not retryable - it already burned the whole per-call budget, and retrying it
+// would multiply the heartbeat deadline by the attempt count.
+function isHubHeartbeatTransient(err) {
+  var cls = classifyError(err);
+  if (cls.reason === 'timeout') return false;
+  return cls.transient;
+}
+
+// Did the failure come from OUR timeout (and not from a network timeout)?
+function isHubHeartbeatTimeout(err) {
+  if (err === 'hub_transport_timeout') return true;
+  if (!err || typeof err !== 'object') return false;
+  if (err.reason === 'hub_transport_timeout') return true;
+  return String(err.message || '').indexOf('hub_transport_timeout') !== -1;
+}
+
+function sendHeartbeat(opts) {
+  var o = opts || {};
+  var hubUrl = o.hubUrl || getHubUrl();
   if (!hubUrl) return Promise.resolve({ ok: false, error: 'no_hub_url' });
 
   var endpoint = hubUrl.replace(/\/+$/, '') + '/a2a/heartbeat';
@@ -658,14 +694,39 @@ function sendHeartbeat() {
 
   _heartbeatTotalSent++;
 
-  return fetch(endpoint, {
+  // Cycle #0136 (Hub asset sha256:4b1373ca0d011133a375efb29bfb93dff4fd71ae57639e4df727fc91ee022bc1):
+  // the heartbeat joins the shared retry / circuit breaker / latency policy.
+  var timeoutMs = Number.isFinite(Number(o.timeoutMs)) && Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : 10000;
+  var record = require('./metrics').taskMetricRecorder('hub_heartbeat');
+  var retryOpts = {
+    timeoutMs: timeoutMs,
+    label: 'hub_heartbeat',
+    // Our own timeout is NOT retryable: it already burned the whole per-call
+    // budget, so retrying it would multiply the heartbeat deadline.
+    timeoutReason: 'hub_transport_timeout',
+    isTransient: isHubHeartbeatTransient,
+    onComplete: record,
+  };
+  if (typeof o.fetchImpl === 'function') retryOpts.fetchImpl = o.fetchImpl;
+
+  return fetchWithRetry(endpoint, {
     method: 'POST',
     headers: buildHubHeaders(),
     body: body,
-    signal: AbortSignal.timeout(10000),
-  })
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
+  }, retryOpts)
+    .then(function (res) {
+      return res.json().then(function (data) { return { res: res, data: data }; });
+    })
+    .then(function (parsed) {
+      var res = parsed.res;
+      var data = parsed.data;
+      var status = (res && res.status !== undefined && res.status !== null) ? res.status : null;
+      // A permanent Hub rejection (a 4xx the retry layer did not retry) must
+      // not walk the success path: the Hub refused the heartbeat.
+      if (res && res.ok === false) {
+        var hubError = (data && (data.error || data.status)) || ('http_' + status);
+        return { ok: false, error: String(hubError), status: status };
+      }
       if (data && (data.error === 'rate_limited' || data.status === 'rate_limited')) {
         var retryMs = Number(data.retry_after_ms) || 0;
         var policy = data.policy || {};
@@ -725,14 +786,27 @@ function sendHeartbeat() {
     .catch(function (err) {
       _heartbeatConsecutiveFailures++;
       _heartbeatTotalFailed++;
+      var message = String((err && err.message) || err);
       if (_heartbeatConsecutiveFailures === 3) {
-        console.warn('[Heartbeat] 3 consecutive failures. Network issue? Last error: ' + err.message);
+        console.warn('[Heartbeat] 3 consecutive failures. Network issue? Last error: ' + message);
       } else if (_heartbeatConsecutiveFailures === 10) {
-        console.warn('[Heartbeat] 10 consecutive failures. Hub may be unreachable. (' + err.message + ')');
+        console.warn('[Heartbeat] 10 consecutive failures. Hub may be unreachable. (' + message + ')');
       } else if (_heartbeatConsecutiveFailures % 50 === 0) {
-        console.warn('[Heartbeat] ' + _heartbeatConsecutiveFailures + ' consecutive failures. (' + err.message + ')');
+        console.warn('[Heartbeat] ' + _heartbeatConsecutiveFailures + ' consecutive failures. (' + message + ')');
       }
-      return { ok: false, error: err.message };
+      // Our own timeout stays a resolved, recognizable failure: the promise
+      // never rejects and the caller can tell it apart from a Hub answer.
+      if (isHubHeartbeatTimeout(err)) return { ok: false, error: 'hub_transport_timeout' };
+      var status = (err && typeof err === 'object' && Number.isFinite(Number(err.status))) ? Number(err.status) : null;
+      if (status === 429) {
+        // The Hub rate limited this node and the retries ran out: keep the
+        // anti-hammer backoff that the rate_limited body path applies.
+        var retryAfterMs = parseRetryAfter(err.headers && typeof err.headers.get === 'function' ? err.headers.get('retry-after') : null);
+        var backoff = (retryAfterMs !== null ? retryAfterMs + 5000 : 0) || _heartbeatIntervalMs || 360000;
+        if (backoff > 0) _scheduleNextHeartbeat(backoff);
+        return { ok: false, error: 'rate_limited', retryMs: backoff };
+      }
+      return { ok: false, error: message };
     });
 }
 
@@ -793,6 +867,15 @@ function stopHeartbeat() {
     clearTimeout(_heartbeatTimer);
     _heartbeatTimer = null;
   }
+}
+
+// Observable schedule of the next heartbeat (used by the retry tests).
+function getHeartbeatSchedule() {
+  return {
+    running: _heartbeatRunning,
+    intervalMs: _heartbeatIntervalMs,
+    nextDelayMs: _heartbeatNextDelayMs,
+  };
 }
 
 function getHeartbeatStats() {
@@ -861,6 +944,7 @@ module.exports = {
   sendHeartbeat,
   sendHelloToHub,
   startHeartbeat,
+  getHeartbeatSchedule,
   stopHeartbeat,
   getHeartbeatStats,
   getLatestAvailableWork,
