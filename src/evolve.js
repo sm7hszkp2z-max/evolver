@@ -54,6 +54,9 @@ const { loadNarrativeSummary } = require('./gep/narrativeMemory');
 const { maybeReportIssue } = require('./gep/issueReporter');
 const { readRecentSessionLines, getEvolverOwnSessionMarkers } = require('./gep/sessionStore');
 const { findMissingSkillDependencies } = require('./ops/skills_monitor');
+// Cycle #0137: the Hub call telemetry (src/gep/metrics.js) was written but never
+// surfaced. summarizeTaskMetrics() turns the raw rows into one visible line.
+const { summarizeTaskMetrics } = require('./gep/metrics');
 
 // Load environment variables from repo root BEFORE any path constant is
 // evaluated. REPO_ROOT itself may depend on EVOLVER_REPO_ROOT from .env,
@@ -791,6 +794,25 @@ function propagateStagnationSignal(signals, verdict) {
   } catch (e) {
     console.log('[StagnationGuard] signal propagation skipped (non-fatal): ' + (e && e.message ? e.message : e));
     return signals;
+  }
+}
+
+// Cycle #0137: print one aggregated line with the Hub call counters
+// (count / ok / failed / total_retries / avg_duration_ms / max_duration_ms).
+// Silent while nothing has been recorded yet, so a fresh install stays quiet.
+function printHubTelemetrySummary() {
+  try {
+    const s = summarizeTaskMetrics();
+    if (!s || !s.count) return false;
+    console.log('[HubTelemetry] count=' + s.count +
+      ' ok=' + s.ok +
+      ' failed=' + s.failed +
+      ' total_retries=' + s.total_retries +
+      ' avg_duration_ms=' + s.avg_duration_ms +
+      ' max_duration_ms=' + s.max_duration_ms);
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 
@@ -1875,6 +1897,9 @@ ${mutationDirective}
         stagnationVerdict,
       });
 
+  // Cycle #0137: the Hub call telemetry is only useful when somebody reads it.
+  printHubTelemetrySummary();
+
   // Optional: emit a compact thought process block for wrappers (noise-controlled).
   const emitThought = String(process.env.EVOLVE_EMIT_THOUGHT_PROCESS || '').toLowerCase() === 'true';
   if (emitThought) {
@@ -1970,5 +1995,5 @@ ${mutationDirective}
   }
 }
 
-module.exports = { run, propagateStagnationSignal };
+module.exports = { run, propagateStagnationSignal, printHubTelemetrySummary };
 

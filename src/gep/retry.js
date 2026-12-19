@@ -217,7 +217,7 @@ function circuitConfig(opts) {
 function circuitEntry(host) {
   let entry = CIRCUIT_STATES.get(host);
   if (!entry) {
-    entry = { state: 'closed', failures: 0, openedAt: 0, probeInFlight: false };
+    entry = { state: 'closed', failures: 0, openedAt: 0, probeInFlight: false, alerted: false };
     CIRCUIT_STATES.set(host, entry);
   }
   return entry;
@@ -232,6 +232,15 @@ function circuitOpenError(host, detail) {
   return err;
 }
 
+// Cycle #0137: a degraded Hub must be visible. One alert line per host per
+// open window: while the breaker is open EVERY call short-circuits, so an
+// unguarded warn would spam the log once per call.
+function emitCircuitAlert(entry, host, reason) {
+  if (!entry || entry.alerted) return;
+  entry.alerted = true;
+  console.warn('[Circuit] fast-fail for ' + host + ': ' + reason);
+}
+
 // Decide whether the call may proceed -> { allowed, error, probe }.
 function circuitGate(host, cfg) {
   const entry = circuitEntry(host);
@@ -240,12 +249,15 @@ function circuitGate(host, cfg) {
     if (elapsed >= cfg.cooldownMs) {
       entry.state = 'half_open';
       entry.probeInFlight = false;
+      entry.alerted = false;
     } else {
+      emitCircuitAlert(entry, host, 'cooldown');
       return { allowed: false, error: circuitOpenError(host, 'cooldown') };
     }
   }
   if (entry.state === 'half_open') {
     if (entry.probeInFlight) {
+      emitCircuitAlert(entry, host, 'probe_in_flight');
       return { allowed: false, error: circuitOpenError(host, 'probe_in_flight') };
     }
     entry.probeInFlight = true;
@@ -260,6 +272,8 @@ function circuitRecordSuccess(host) {
   entry.failures = 0;
   entry.openedAt = 0;
   entry.probeInFlight = false;
+  // A new open window may start later: allow one fresh alert line then.
+  entry.alerted = false;
 }
 
 function circuitRecordFailure(host, cfg, err) {
@@ -361,7 +375,9 @@ async function fetchWithRetry(url, init, opts) {
     if (breakerOn && gate && gate.allowed) circuitRecordFailure(host, circuitCfg, err);
     reportCompletion(o, {
       ok: false,
-      status: err && err.status ? err.status : null,
+      // Cycle #0137: an open circuit is not a generic error. It gets its own
+      // status so the telemetry shows "circuit_open" instead of a null status.
+      status: err && err.code === 'circuit_open' ? 'circuit_open' : (err && err.status ? err.status : null),
       durationMs: Date.now() - startedAt,
       retryCount: Math.max(0, attemptCount - 1),
       error: err && err.message ? String(err.message) : String(err)

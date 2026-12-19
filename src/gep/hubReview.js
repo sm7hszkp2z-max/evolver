@@ -17,6 +17,9 @@ const { logAssetCall } = require('./assetCallLog');
 // review, and the per-host circuit breaker can fail fast instead of burning
 // the full timeout on every cycle while the Hub is degraded.
 const { fetchWithRetry } = require('./retry');
+// Cycle #0137: the review submission was the last Hub A2A call path without a
+// taskMetricRecorder hook, so a slow or degraded Hub left no telemetry at all.
+const { taskMetricRecorder } = require('./metrics');
 
 const REVIEW_HISTORY_FILE = path.join(
   require('./paths').getEvolutionDir(),
@@ -195,6 +198,18 @@ async function submitHubReview({
   retryOpts.label = 'hub_review';
   retryOpts.timeoutMs = Number.isFinite(timeoutMs) ? timeoutMs : REVIEW_TIMEOUT_MS;
   if (typeof fetchImpl === 'function') retryOpts.fetchImpl = fetchImpl;
+  // Cycle #0137: wire the existing instrumentation seam so the review call shows
+  // up in the Hub latency telemetry (duration_ms / status / retry_count / ok).
+  // A caller supplied onComplete (the injectable test seam) is kept and chained,
+  // never dropped.
+  var hubReviewRecorder = taskMetricRecorder('hub_review', null);
+  var injectedOnComplete = typeof retryOpts.onComplete === 'function' ? retryOpts.onComplete : null;
+  retryOpts.onComplete = injectedOnComplete
+    ? function (info) {
+        try { injectedOnComplete(info); } catch (_) {}
+        try { hubReviewRecorder(info); } catch (_) {}
+      }
+    : hubReviewRecorder;
 
   try {
     var res = await fetchWithRetry(endpoint, {
