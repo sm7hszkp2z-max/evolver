@@ -207,11 +207,52 @@ function parseNumstatRows(text) {
   return rows;
 }
 
-function computeBlastRadius({ repoRoot, baselineUntracked }) {
+// Cycle #0138: the blast radius used to be measured from the UNCOMMITTED working
+// tree only (git diff + git diff --cached + untracked). The documented Hand flow
+// is "commit the patch, then run `node index.js solidify`", so a committed cycle
+// was recorded as {files: 0, lines: 0}. The Hub refuses such a capsule with
+// "capsule_blast_radius_files_must_be_positive" (HTTP 400 = permanent, never
+// retried) and isCapsuleBroadcastEligible() skips it, so the cycle knowledge
+// never reaches the Hub. The run state already carries the baseline commit
+// (last_run.baseline_git_head): count the changes COMMITTED between that
+// baseline and HEAD as well.
+//
+// Safety: a missing / invalid / unknown baseline, or a failing git command,
+// falls back to exactly the previous behaviour (no throw, no git error output).
+const SAFE_GIT_REF = /^[A-Za-z0-9._\-/]+$/;
+
+function gitCommittedRange({ repoRoot, baselineGitHead }) {
+  const empty = { files: [], rows: [] };
+  const base = String(baselineGitHead === undefined || baselineGitHead === null ? '' : baselineGitHead).trim();
+  if (!base || base.length > 200 || !SAFE_GIT_REF.test(base)) return empty;
+  const verify = tryRunCmd('git rev-parse --verify --quiet ' + base + '^{commit}', { cwd: repoRoot, timeoutMs: 60000 });
+  if (!verify.ok || !String(verify.out || '').trim()) return empty;
+  const out = { files: [], rows: [] };
+  const names = tryRunCmd('git diff --name-only -z ' + base + '..HEAD', { cwd: repoRoot, timeoutMs: 60000 });
+  if (names.ok) out.files = String(names.out || '').split('\0').filter(Boolean);
+  const nums = tryRunCmd('git diff --numstat -z ' + base + '..HEAD', { cwd: repoRoot, timeoutMs: 60000 });
+  if (nums.ok) out.rows = parseNumstatRows(nums.out);
+  return out;
+}
+
+function computeBlastRadius({ repoRoot, baselineUntracked, baselineGitHead }) {
   const policy = readOpenclawConstraintPolicy();
-  let changedFiles = gitListChangedFiles({ repoRoot }).map(normalizeRelPath).filter(Boolean);
-  if (Array.isArray(baselineUntracked) && baselineUntracked.length > 0) {
-    const baselineSet = new Set(baselineUntracked.map(normalizeRelPath));
+  const baselineSet = new Set((Array.isArray(baselineUntracked) ? baselineUntracked : []).map(normalizeRelPath));
+  const committed = gitCommittedRange({ repoRoot, baselineGitHead });
+  // A file present in BOTH the committed range and the working tree counts ONCE.
+  const fileSet = new Set();
+  for (const raw of gitListChangedFiles({ repoRoot })) {
+    const rel = normalizeRelPath(raw);
+    if (rel) fileSet.add(rel);
+  }
+  for (const raw of committed.files) {
+    const rel = normalizeRelPath(raw);
+    if (!rel) continue;
+    if (baselineSet.has(rel)) continue; // pre-existing untracked file: not this cycle
+    fileSet.add(rel);
+  }
+  let changedFiles = Array.from(fileSet);
+  if (baselineSet.size > 0) {
     changedFiles = changedFiles.filter(f => !baselineSet.has(f));
   }
   const countedFiles = changedFiles.filter(f => isConstraintCountedPath(f, policy));
@@ -228,6 +269,14 @@ function computeBlastRadius({ repoRoot, baselineUntracked }) {
     stagedUnstagedChurn += row.added + row.deleted;
   }
 
+  // Churn of the changes this cycle already COMMITTED (baseline..HEAD).
+  let committedChurn = 0;
+  for (const row of committed.rows) {
+    if (baselineSet.has(row.file)) continue;
+    if (!isConstraintCountedPath(row.file, policy)) continue;
+    committedChurn += row.added + row.deleted;
+  }
+
   const untracked = tryRunCmd('git ls-files --others --exclude-standard -z', { cwd: repoRoot, timeoutMs: 60000 });
   let untrackedLines = 0;
   if (untracked.ok) {
@@ -240,7 +289,7 @@ function computeBlastRadius({ repoRoot, baselineUntracked }) {
       untrackedLines += countFileLines(abs);
     }
   }
-  const churn = stagedUnstagedChurn + untrackedLines;
+  const churn = stagedUnstagedChurn + untrackedLines + committedChurn;
   return {
     files: filesCount,
     lines: churn,
@@ -1128,6 +1177,9 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
   const blast = computeBlastRadius({
     repoRoot,
     baselineUntracked: lastRun && Array.isArray(lastRun.baseline_untracked) ? lastRun.baseline_untracked : [],
+    // Cycle #0138: the cycle's baseline commit (set by the Brain in the run
+    // state) is what makes a COMMITTED patch visible to the blast radius.
+    baselineGitHead: lastRun && lastRun.baseline_git_head ? lastRun.baseline_git_head : null,
   });
   const blastRadiusEstimate = lastRun && lastRun.blast_radius_estimate ? lastRun.blast_radius_estimate : null;
   const constraintCheck = checkConstraints({ gene: geneUsed, blast, blastRadiusEstimate, repoRoot });
@@ -1750,20 +1802,44 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
           a2a: { eligible_to_broadcast: false },
         };
         apCapsule.asset_id = computeAssetId(apCapsule);
-        var apModelName = (process.env.EVOLVER_MODEL_NAME || '').trim().slice(0, 100);
-        var apMsg = buildApBundle({ gene: apGene, capsule: sanitizeAp(apCapsule), event: null, modelName: apModelName || undefined });
-        var apResult = httpApSend(apMsg, { hubUrl });
-        if (apResult && typeof apResult.then === 'function') {
-          apResult
-            .then(function (res) {
-              if (res && res.ok) console.log('[AntiPatternPublish] Published failed bundle to Hub: ' + apCapsule.id);
-              else console.log('[AntiPatternPublish] Hub rejected: ' + JSON.stringify(res));
-            })
-            .catch(function (err) {
-              console.log('[AntiPatternPublish] Failed (non-fatal): ' + err.message);
-            });
+        // Cycle #0138: the Hub refuses every capsule whose blast_radius.files is
+        // not >= 1 (HTTP 400 "capsule_blast_radius_files_must_be_positive",
+        // permanent -> never retried). The main publish path already applies that
+        // lower bound; this anti-pattern path did not and shipped payloads the
+        // Hub always refuses. hasPositiveBlastRadius() is the SINGLE home of the
+        // rule (src/gep/a2a.js) - reuse it instead of copying the check.
+        if (!hasPositiveBlastRadius(apCapsule.blast_radius)) {
+          var apSkipReason = 'capsule_blast_radius_files_must_be_positive';
+          antiPatternPublishResult = { attempted: false, reason: apSkipReason };
+          logAssetCall({
+            run_id: lastRun && lastRun.run_id ? lastRun.run_id : null,
+            action: 'asset_publish_skip',
+            asset_id: apCapsule.asset_id || apCapsule.id,
+            asset_type: 'Capsule',
+            reason: apSkipReason,
+            signals: Array.isArray(apCapsule.trigger) ? apCapsule.trigger : [],
+            extra: {
+              source_type: sourceType,
+              blast_radius: apCapsule.blast_radius || null,
+              anti_pattern: true,
+            },
+          });
+        } else {
+          var apModelName = (process.env.EVOLVER_MODEL_NAME || '').trim().slice(0, 100);
+          var apMsg = buildApBundle({ gene: apGene, capsule: sanitizeAp(apCapsule), event: null, modelName: apModelName || undefined });
+          var apResult = httpApSend(apMsg, { hubUrl });
+          if (apResult && typeof apResult.then === 'function') {
+            apResult
+              .then(function (res) {
+                if (res && res.ok) console.log('[AntiPatternPublish] Published failed bundle to Hub: ' + apCapsule.id);
+                else console.log('[AntiPatternPublish] Hub rejected: ' + JSON.stringify(res));
+              })
+              .catch(function (err) {
+                console.log('[AntiPatternPublish] Failed (non-fatal): ' + err.message);
+              });
+          }
+          antiPatternPublishResult = { attempted: true, asset_id: apCapsule.asset_id };
         }
-        antiPatternPublishResult = { attempted: true, asset_id: apCapsule.asset_id };
       } catch (e) {
         console.log('[AntiPatternPublish] Error (non-fatal): ' + e.message);
         antiPatternPublishResult = { attempted: false, reason: e.message };

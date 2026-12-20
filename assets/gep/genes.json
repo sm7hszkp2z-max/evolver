@@ -313,13 +313,13 @@
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-19T17:14:45.370Z"
+          "created_at": "2026-12-20T17:12:52.165Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
-      "source_type": "reference",
-      "reused_asset_id": "sha256:edc9c47fcaa0bb442b16c93c0c789e276b28d351cd1aba09388b1fde57821c0a",
-      "hub_asset_id": "sha256:edc9c47fcaa0bb442b16c93c0c789e276b28d351cd1aba09388b1fde57821c0a"
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "hub_asset_id": null
     },
     {
       "type": "Gene",
