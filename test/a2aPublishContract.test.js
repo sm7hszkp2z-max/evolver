@@ -25,6 +25,9 @@ const {
   isCapsuleBroadcastEligible,
 } = require('../src/gep/a2a');
 const { httpTransportSend, httpTransportReceive } = require('../src/gep/a2aProtocol');
+// Cycle #0139: the metrics file is origin-aware. This fixture row is written
+// by the test runner, so it lives in the TEST metrics file now.
+const { metricsPathFor } = require('../src/gep/metrics');
 
 function successEvents(capsuleId) {
   return [
@@ -130,7 +133,7 @@ test("HTTP publish and receive time out, and publish records a metric", async ()
     const elapsed = Date.now() - started;
     assert.strictEqual(sent.error, "hub_transport_timeout");
     assert.ok(elapsed < 300, "publish elapsed=" + elapsed);
-    const rows = fs.readFileSync(path.join(dir, "task_metrics.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    const rows = fs.readFileSync(metricsPathFor("test"), "utf8").trim().split("\n").map(JSON.parse);
     const metric = rows.find(row => row.label === "hub_publish");
     assert.ok(metric.duration_ms > 0);
     assert.ok(Object.prototype.hasOwnProperty.call(metric, "retry_count"));

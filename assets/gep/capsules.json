@@ -1294,6 +1294,59 @@
         "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
       ],
       "asset_id": "sha256:92a46235aa4d9d7dc6b3ee50a89d6dce4118e77dc6fed6afa633f2045aaa0b60"
+    },
+    {
+      "type": "Capsule",
+      "schema_version": "1.6.0",
+      "id": "capsule_1797872971439",
+      "trigger": [
+        "external_task",
+        "perf_bottleneck",
+        "no_actionable_signals"
+      ],
+      "gene": "gene_gep_innovate_from_opportunity",
+      "summary": "固化：gene_gep_innovate_from_opportunity 命中信号 external_task, perf_bottleneck, no_actionable_signals，变更 8 文件 / 537 行。",
+      "confidence": 0.91,
+      "blast_radius": {
+        "files": 8,
+        "lines": 537
+      },
+      "outcome": {
+        "status": "success",
+        "score": 0.91
+      },
+      "success_streak": 1,
+      "success_reason": "Gene gene_gep_innovate_from_opportunity (innovate) matched signals [external_task, perf_bottleneck, no_actionable_signals]. Scope: 8 file(s), 537 line(s) changed. Outcome score: 0.91. Strategy applied: Extract opportunity signals and identify the specific user need or system gap; Search existing Genes and Capsules for partial matches (avoid reinventing); Design a minimal, testable implementation plan (prefer small increments).",
+      "env_fingerprint": {
+        "device_id": "c406356c3d798921841c5266a132e719",
+        "node_version": "v24.22.1",
+        "platform": "linux",
+        "arch": "x64",
+        "os_release": "7.0.0-38-generic",
+        "hostname": "9fb0d34fea08",
+        "evolver_version": "1.28.0",
+        "client": "evolver",
+        "client_version": "1.28.0",
+        "cwd": "8f88cfd236fa",
+        "container": false
+      },
+      "source_type": "generated",
+      "reused_asset_id": null,
+      "a2a": {
+        "eligible_to_broadcast": false
+      },
+      "content": "Gene: gene_gep_innovate_from_opportunity (innovate)\n\nSignals: external_task, perf_bottleneck, no_actionable_signals\n\nStrategy:\n1. Extract opportunity signals and identify the specific user need or system gap\n2. Search existing Genes and Capsules for partial matches (avoid reinventing)\n3. Design a minimal, testable implementation plan (prefer small increments)\n4. Estimate blast radius; innovate changes may touch more files but must stay within constraints\n5. Implement the change with clear validation criteria\n6. Validate using declared validation steps; rollback on failure\n7. Solidify: record EvolutionEvent with intent=innovate, create new Gene if pattern is novel, create Capsule on success\n\nScope: 8 file(s), 537 line(s)\n\nChanged files:\nsrc/evolve.js\nsrc/gep/metrics.js\ntest/a2aHeartbeatRetry.test.js\ntest/a2aPublishContract.test.js\ntest/a2aPublishRetry.test.js\nscripts/quarantine-test-metrics.js\ntest/telemetryOrigin.test.js\nvalidation/validate-telemetry-origin.js\n\nOutcome score: 0.91",
+      "diff": "diff --git a/assets/gep/genes.json b/assets/gep/genes.json\nindex ae0e4186..39ff74f7 100644\n--- a/assets/gep/genes.json\n+++ b/assets/gep/genes.json\n@@ -131,7 +131,9 @@\n         \"node --test test/stagnationGuardPrompt.test.js\",\n         \"node validation/validate-stagnation-guard-prompt.js\",\n         \"node --test test/taskSafety.test.js\",\n-        \"node validation/validate-task-safety.js\"\n+        \"node validation/validate-task-safety.js\",\n+        \"node --test test/telemetryOrigin.test.js\",\n+        \"node validation/validate-telemetry-origin.js\"\n       ],\n       \"epigenetic_marks\": [\n         {\ndiff --git a/src/evolve.js b/src/evolve.js\nindex 3f411ef7..a525e032 100644\n--- a/src/evolve.js\n+++ b/src/evolve.js\n@@ -800,16 +800,22 @@ function propagateStagnationSignal(signals, verdict) {\n // Cycle #0137: print one aggregated line with the Hub call counters\n // (count / ok / failed / total_retries / avg_duration_ms / max_duration_ms).\n // Silent while nothing has been recorded yet, so a fresh install stays quiet.\n+//\n+// Cycle #0139: the counters count PRODUCTION traffic only (the unit-test\n+// fixtures live in task_metrics.test.jsonl and were making the Hub look ~35%\n+// broken). The test rows are still reported as test_rows so the audit trail\n+// stays complete.\n function printHubTelemetrySummary() {\n   try {\n     const s = summarizeTaskMetrics();\n-    if (!s || !s.count) return false;\n+    if (!s || (!s.count && !s.test_rows)) return false;\n     console.log('[HubTelemetry] count=' + s.count +\n       ' ok=' + s.ok +\n       ' failed=' + s.failed +\n       ' total_retries=' + s.total_retries +\n       ' avg_duration_ms=' + s.avg_duration_ms +\n-      ' max_duration_ms=' + s.max_duration_ms);\n+      ' max_duration_ms=' + s.max_duration_ms +\n+      ' test_rows=' + (s.test_rows || 0));\n     return true;\n   } catch (e) {\n     return false;\ndiff --git a/src/gep/metrics.js b/src/gep/metrics.js\nindex 9d16b303..0879f989 100644\n--- a/src/gep/metrics.js\n+++ b/src/gep/metrics.js\n@@ -11,14 +11,34 @@\n // retry and kept no aggregate record, so a cycle could not tell how long its\n // Hub calls took or how many of them had to be retried.\n //\n-// One JSON object per line in <evolution dir>/task_metrics.jsonl. Append-only:\n-// a crashed writer can lose at most the last line, never the file.\n+// ORIGIN AWARE (cycle #0139)\n+// --------------------------\n+// One JSON object per line, append-only: a crashed writer can lose at most\n+// the last line, never the file.\n+//\n+// The file used to be a single <evolution dir>/task_metrics.jsonl that mixed\n+// production traffic with the unit-test fixtures: the test suite spins up\n+// local fake Hub servers that deliberately fail, and every one of those rows\n+// landed in the same production file. The Hub therefore looked ~35% broken\n+// (count=200 ok=130 failed=70) while EVERY real Hub call was ok/status=200.\n+//\n+// Rows are now stamped with an origin:\n+//   production -> <evolution dir>/task_metrics.jsonl\n+//   test       -> <evolution dir>/task_metrics.test.jsonl\n+// The origin is detected from the environment (NODE_TEST_CONTEXT is set by\n+// the node test runner) and can be forced with EVOLVER_TELEMETRY_ORIGIN.\n+//\n+// summarizeTaskMetrics() counts PRODUCTION rows only (so the [HubTelemetry]\n+// line reflects real traffic) and reports the test rows separately as\n+// test_rows, so nothing is hidden.\n // ---------------------------------------------------------------------------\n \n const fs = require('fs');\n const path = require('path');\n \n const DEFAULT_LIMIT = 200;\n+const PRODUCTION_FILE = 'task_metrics.jsonl';\n+const TEST_FILE = 'task_metrics.test.jsonl';\n \n function metricsDir() {\n   try {\n@@ -29,8 +49,42 @@ function metricsDir() {\n   }\n }\n \n+function normalizeOrigin(origin) {\n+  const o = String(origin === undefined || origin === null ? '' : origin).trim().toLowerCase();\n+  if (o === 'test') return 'test';\n+  if (o === 'all') return 'all';\n+  return 'production';\n+}\n+\n+/**\n+ * Path of the metrics file for one origin.\n+ *\n+ * @param {'production'|'test'} origin\n+ * @returns {string}\n+ */\n+function metricsPathFor(origin) {\n+  return path.join(metricsDir(), normalizeOrigin(origin) === 'test' ? TEST_FILE : PRODUCTION_FILE);\n+}\n+\n+// Kept for backwards compatibility: the production metrics file.\n function metricsPath() {\n-  return path.join(metricsDir(), 'task_metrics.jsonl');\n+  return metricsPathFor('production');\n+}\n+\n+/**\n+ * Detect where the current process runs: 'test' or 'production'.\n+ *\n+ * - EVOLVER_TELEMETRY_ORIGIN=test|production forces the origin explicitly\n+ * - NODE_TEST_CONTEXT is set by the node test runner (child-v8) -> test\n+ * - otherwise -> production\n+ *\n+ * @returns {'production'|'test'}\n+ */\n+function detectOrigin() {\n+  const forced = String(process.env.EVOLVER_TELEMETRY_ORIGIN || '').trim().toLowerCase();\n+  if (forced === 'test' || forced === 'production') return forced;\n+  if (process.env.NODE_TEST_CONTEXT) return 'test';\n+  return 'production';\n }\n \n /**\n@@ -40,17 +94,20 @@ function metricsPath() {\n  * @param {{label: string, duration_ms: number, status: string|number|null,\n  *          retry_count: number, ok?: boolean, error?: string,\n  *          task_id?: string|null}} record\n+ * @param {{origin?: 'production'|'test'}} [opts]\n  * @returns {boolean} true when the record was written\n  */\n-function recordTaskMetric(record) {\n+function recordTaskMetric(record, opts) {\n   try {\n     if (!record || typeof record !== 'object') return false;\n     const dir = metricsDir();\n     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });\n-    const line = JSON.stringify(Object.assign({\n+    const origin = (opts && opts.origin) ? normalizeOrigin(opts.origin) : detectOrigin();\n+    const row = Object.assign({\n       at: new Date().toISOString()\n-    }, record)) + '\\n';\n-    fs.appendFileSync(metricsPath(), line, 'utf8');\n+    }, record, { origin: origin });\n+    const line = JSON.stringify(row) + '\\n';\n+    fs.appendFileSync(metricsPathFor(origin), line, 'utf8');\n     return true;\n   } catch (_) {\n     return false;\n@@ -59,38 +116,62 @@ function recordTaskMetric(record) {\n \n function taskMetricRecorder(label, taskId) { return function (i) { i = i || {}; var status = i.status; if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error'; recordTaskMetric({ label: label, task_id: taskId || null, duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0, status: status, retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0, ok: !!i.ok, error: i.error ? String(i.error).slice(0, 200) : null }); }; }\n \n-/**\n- * Read the last N metric records (oldest first).\n- */\n-function readTaskMetrics(limit) {\n-  const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_LIMIT;\n+function readRowsFrom(file, max) {\n+  const out = [];\n   try {\n-    if (!fs.existsSync(metricsPath())) return [];\n-    const raw = fs.readFileSync(metricsPath(), 'utf8');\n+    if (!fs.existsSync(file)) return out;\n+    const raw = fs.readFileSync(file, 'utf8');\n     const lines = raw.split('\\n').filter(function (l) { return l.trim() !== ''; });\n-    const out = [];\n-    for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {\n+    for (let i = 0; i < lines.length; i++) {\n       try {\n         out.push(JSON.parse(lines[i]));\n       } catch (_) {\n         // A half-written line from a crashed writer is skipped, not fatal.\n       }\n     }\n-    return out.reverse();\n   } catch (_) {\n-    return [];\n+    return out;\n+  }\n+  return out;\n+}\n+\n+/**\n+ * Read the last N metric records (oldest first).\n+ *\n+ * @param {number} [limit]\n+ * @param {{origin?: 'production'|'test'|'all'}} [opts] default: 'all'\n+ * @returns {object[]}\n+ */\n+function readTaskMetrics(limit, opts) {\n+  const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_LIMIT;\n+  const origin = normalizeOrigin((opts && opts.origin) ? opts.origin : 'all');\n+  const rows = [];\n+  if (or\n... [TRUNCATED]",
+      "strategy": [
+        "Extract opportunity signals and identify the specific user need or system gap",
+        "Search existing Genes and Capsules for partial matches (avoid reinventing)",
+        "Design a minimal, testable implementation plan (prefer small increments)",
+        "Estimate blast radius; innovate changes may touch more files but must stay within constraints",
+        "Implement the change with clear validation criteria",
+        "Validate using declared validation steps; rollback on failure",
+        "Solidify: record EvolutionEvent with intent=innovate, create new Gene if pattern is novel, create Capsule on success"
+      ],
+      "asset_id": "sha256:d88dd2a651a528f03961419b36b91c8e13d4a23b25fa43bae3515c55a1da7c81"
     }
   ]
 }

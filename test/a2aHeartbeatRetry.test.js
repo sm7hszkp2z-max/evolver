@@ -34,6 +34,9 @@ const {
   getHeartbeatSchedule,
 } = require('../src/gep/a2aProtocol');
 const { resetCircuitBreaker } = require('../src/gep/retry');
+// Cycle #0139: the metrics file is origin-aware. The heartbeat fixture rows
+// are written by the test runner, so they live in the TEST metrics file now.
+const { metricsPathFor } = require('../src/gep/metrics');
 
 const ENV_KEYS = [
   'EVOLUTION_DIR',
@@ -62,7 +65,7 @@ function sandbox() {
   resetCircuitBreaker();
   return {
     dir: dir,
-    metricsFile: path.join(process.env.EVOLUTION_DIR, 'task_metrics.jsonl'),
+    metricsFile: metricsPathFor('test'),
     restore: function () {
       ENV_KEYS.forEach(function (key) {
         if (saved[key] === undefined) delete process.env[key];

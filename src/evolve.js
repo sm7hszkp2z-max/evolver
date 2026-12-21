@@ -800,16 +800,22 @@ function propagateStagnationSignal(signals, verdict) {
 // Cycle #0137: print one aggregated line with the Hub call counters
 // (count / ok / failed / total_retries / avg_duration_ms / max_duration_ms).
 // Silent while nothing has been recorded yet, so a fresh install stays quiet.
+//
+// Cycle #0139: the counters count PRODUCTION traffic only (the unit-test
+// fixtures live in task_metrics.test.jsonl and were making the Hub look ~35%
+// broken). The test rows are still reported as test_rows so the audit trail
+// stays complete.
 function printHubTelemetrySummary() {
   try {
     const s = summarizeTaskMetrics();
-    if (!s || !s.count) return false;
+    if (!s || (!s.count && !s.test_rows)) return false;
     console.log('[HubTelemetry] count=' + s.count +
       ' ok=' + s.ok +
       ' failed=' + s.failed +
       ' total_retries=' + s.total_retries +
       ' avg_duration_ms=' + s.avg_duration_ms +
-      ' max_duration_ms=' + s.max_duration_ms);
+      ' max_duration_ms=' + s.max_duration_ms +
+      ' test_rows=' + (s.test_rows || 0));
     return true;
   } catch (e) {
     return false;

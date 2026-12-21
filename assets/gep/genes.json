@@ -131,14 +131,16 @@
         "node --test test/stagnationGuardPrompt.test.js",
         "node validation/validate-stagnation-guard-prompt.js",
         "node --test test/taskSafety.test.js",
-        "node validation/validate-task-safety.js"
+        "node validation/validate-task-safety.js",
+        "node --test test/telemetryOrigin.test.js",
+        "node validation/validate-telemetry-origin.js"
       ],
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-04T17:21:03.841Z"
+          "created_at": "2026-12-21T17:09:31.465Z"
         }
       ],
       "schema_version": "1.6.0",

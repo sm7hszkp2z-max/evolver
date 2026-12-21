@@ -24,6 +24,9 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { httpTransportSend } = require('../src/gep/a2aProtocol');
+// Cycle #0139: the metrics file is origin-aware. The publish fixture rows
+// are written by the test runner, so they live in the TEST metrics file now.
+const { metricsPathFor } = require('../src/gep/metrics');
 
 function maxAttempts() {
   var n = Number(process.env.HUB_RETRY_ATTEMPTS);
@@ -57,7 +60,8 @@ async function withMetricsDir(fn) {
 }
 
 function lastPublishMetric(dir) {
-  var file = path.join(dir, 'task_metrics.jsonl');
+  var file = metricsPathFor('test');
+  if (file.indexOf(dir) !== 0) file = path.join(dir, 'task_metrics.test.jsonl');
   if (!fs.existsSync(file)) return null;
   var rows = fs.readFileSync(file, 'utf8')
     .split('\n')
