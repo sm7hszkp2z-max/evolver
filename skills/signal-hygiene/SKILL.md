@@ -190,6 +190,12 @@ hygiene.classifyErrorEvidence([
 ]);
 // -> { live: false, direct: false, quoted: true, success: false,
 //      line: null, lines: [], reason: 'quoted_artifact_only' }
+
+hygiene.classifyErrorEvidence([
+  '  - 链条：\`model_fallback_candidate_failed\` -> **\`FailoverError: lane task error\`** -> 该轮被判 error。'
+]);
+// -> { live: false, direct: false, quoted: false, historical: true,
+//      success: false, line: null, lines: [], reason: 'historical_error_only' }
 ```
 
 Rules, per line:
@@ -213,10 +219,24 @@ Rules, per line:
 3. a report that states the operation **succeeded** (`exec completed`,
    `code 0`, `status=ok`) is a success, even when it quotes another
    component's status text;
-4. a direct statement that sits **outside** a quoted payload stays live.
+4. a direct statement that sits **outside** a quoted payload stays live;
+5. a **historical narration** of a PAST failure is a record, not a live
+   fault (cycle #0141). The vocabulary covers the Chinese phrasing the agent
+   own journal uses (`昨日`, `上一轮`, `该轮`, `那轮`, `那场`, `当轮`,
+   `上下文结转`, `已自行结束`, `已恢复`, `已修复`, `曾经`, `早前`,
+   `以往`, `历史`) AND the English phrasing (`previously`, `yesterday`,
+   `that round`, `last round`, `already (fixed|resolved|recovered)`).
+   The verdict is `historical: true` / `reason: 'historical_error_only'`.
+   The rule is guarded: a DIRECT failure stated in plain prose stays live,
+   and a line that says the incident is still open stays live;
+6. a **documentation bullet** whose failure phrase survives ONLY inside
+   inline code spans is a REFERENCE to a failure, not a report of one
+   (cycle #0141). A bullet that quotes the failure as code and narrates it
+   in the past tense is a quoted artifact, not a live fault. The rule is
+   guarded the same way: a failure stated in plain prose stays live.
 
-Verdict fields: `live`, `direct`, `quoted`, `success`, `line`
-(first live line), `lines` (all live lines), `reason`.
+Verdict fields: `live`, `direct`, `quoted`, `historical`, `success`,
+`line` (first live line), `lines` (all live lines), `reason`.
 
 Why it matters: the signal corpus contains the agent's own session transcript,
 so a single stale toolResult quoted by a previous turn used to fire

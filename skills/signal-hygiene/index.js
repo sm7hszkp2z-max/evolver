@@ -342,6 +342,31 @@ var RESOLVED_RE = /\balready resolved\b|\bpreviously failed\b|\bhas been fixed\b
 // sentence that also mentions a finished one.
 var UNRESOLVED_RE = /仍在|依然|尚未|仍未|未解决|未修复|未恢复|待处理|需要处理|必须处理/;
 
+// A HISTORICAL narration (cycle #0141): the line narrates a PAST failure in
+// retrospective prose ("该轮被判 error", "昨日那场 DNS 封锁", "上下文结转").
+// A record of a failure that ALREADY happened is not a live fault, so it must
+// never produce log_error / errsig. This is the error-path twin of the perf
+// path's PERF_HISTORY_RE (cycle #0125).
+//
+// The vocabulary covers the Chinese phrasing the agent own journal actually
+// uses AND the English phrasing. The rule is only applied when the failure is
+// NOT stated as a plain-prose direct failure (see the guard in
+// classifyErrorEvidence): a live fault is never hidden.
+var ERROR_HISTORY_RE = /昨日|上一轮|该轮|那轮|那场|当轮|上下文结转|已自行结束|已恢复|已修复|曾经|早前|以往|历史|previously|yesterday|that\s+round|last\s+round|already\s+(?:fixed|resolved|recovered)/i;
+
+/**
+ * Does this prose carry error evidence of its own (i.e. not merely quoted
+ * material)? Used by the doc-bullet rule: a bullet whose failure phrase
+ * survives ONLY inside inline code spans is a REFERENCE to a failure.
+ *
+ * @param {string} prose
+ * @returns {boolean}
+ */
+function hasErrorEvidenceInProse(prose) {
+  var s = String(prose || '');
+  return DIRECT_ERROR_RE.test(s) || STRONG_ERROR_RE.test(s) || WEAK_ERROR_RE.test(s);
+}
+
 // A serialized JSON object inside a line.
 var JSON_PAYLOAD_RE = /\{[\s\S]*\}/;
 // A quoted key inside a payload.
@@ -401,6 +426,7 @@ function classifyErrorEvidence(lines) {
     live: false,
     direct: false,
     quoted: false,
+    historical: false,
     success: false,
     line: null,
     lines: [],
@@ -452,6 +478,38 @@ function classifyErrorEvidence(lines) {
     // A heartbeat status line is noise, not a failure.
     if (!isDirect && HEARTBEAT_STATUS_RE.test(line)) continue;
 
+    // --- Cycle #0141: the two rules the perf path got in cycle #0125 ------
+    //
+    // The prose of the line, with the inline code spans removed. A failure
+    // phrase that survives ONLY inside a code span is a REFERENCE to a
+    // failure, not a report of one.
+    var prose = stripCodeSpans(line);
+
+    // (c) A historical narration of a PAST failure is a record, not a live
+    //     fault. The guards are deliberate: a DIRECT failure stated in plain
+    //     prose (outside the code spans) is a live fault and must never be
+    //     hidden by a retrospective word, and a line that says the incident
+    //     is STILL open stays live.
+    if (!DIRECT_ERROR_RE.test(prose)
+        && !UNRESOLVED_RE.test(line)
+        && ERROR_HISTORY_RE.test(line)) {
+      verdict.historical = true;
+      continue;
+    }
+
+    // (d) A documentation / memory bullet whose failure phrase appears ONLY
+    //     inside inline code spans is a REFERENCE to a failure, not a report
+    //     of one. This is the structural difference between a journal bullet
+    //     that quotes the failure as code ("- 链条：`FailoverError: ...`")
+    //     and a runtime record that states the failure in plain prose
+    //     ("lastErrorReason=... error: ...").
+    if (isDocBullet(line)
+        && !UNRESOLVED_RE.test(line)
+        && !hasErrorEvidenceInProse(prose)) {
+      verdict.quoted = true;
+      continue;
+    }
+
     verdict.live = true;
     if (isDirect) verdict.direct = true;
     verdict.lines.push(line);
@@ -460,6 +518,8 @@ function classifyErrorEvidence(lines) {
 
   if (verdict.live) {
     verdict.reason = verdict.direct ? 'live_direct_failure' : 'live_indirect_failure';
+  } else if (verdict.historical) {
+    verdict.reason = 'historical_error_only';
   } else if (verdict.quoted) {
     verdict.reason = 'quoted_artifact_only';
   } else if (verdict.success) {
@@ -1358,6 +1418,8 @@ module.exports = {
   WEAK_ERROR_RE: WEAK_ERROR_RE,
   RESOLVED_RE: RESOLVED_RE,
   UNRESOLVED_RE: UNRESOLVED_RE,
+  ERROR_HISTORY_RE: ERROR_HISTORY_RE,
+  hasErrorEvidenceInProse: hasErrorEvidenceInProse,
   SAFETY_RULES: SAFETY_RULES,
   HUB_PAYLOAD_PREFIXES: HUB_PAYLOAD_PREFIXES,
   classifyTaskSafety: classifyTaskSafety,
