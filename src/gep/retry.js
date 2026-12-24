@@ -331,6 +331,30 @@ function httpError(res) {
   return err;
 }
 
+// Cycle #0143: the telemetry "ok" flag must follow the HTTP RESPONSE, not
+// the fact that the call did not throw.
+//
+// The success branch used to hardcode ok:true. Only 429 and 5xx are turned
+// into an httpError (and retried), so a 404/422/400 answer fell straight
+// through the success branch and was reported as a SUCCESS: the live
+// production metrics file carried 18 error rows (11x404, 7x422) and every
+// single one of them was flagged ok:true, so the [HubTelemetry] line
+// printed failed=0 and hid them all.
+//
+// A response is ok when its status is 2xx. A response without a status at
+// all (an injected fake, a transport that reports no status) stays ok,
+// exactly like before. Every other status is a FAILED call and lands in
+// the failed counter.
+//
+// This mirrors a2aProtocol.httpTransportSend, which already checks res.ok
+// and returns ok:false for a refusal (cycle #0101).
+function responseOk(res) {
+  if (!res || typeof res !== 'object') return true;
+  const status = Number(res.status);
+  if (!Number.isFinite(status) || status <= 0) return true; // no status -> ok
+  return status >= 200 && status < 300;
+}
+
 // fetch() with a per-attempt AbortController timeout plus retry/backoff: each
 // attempt gets its own timeout, the overall call gets the retries.
 // Non-ok responses are returned as-is, except 5xx/429 which are retried.
@@ -365,7 +389,9 @@ async function fetchWithRetry(url, init, opts) {
     }, Object.assign({}, o, { label: o.label || 'fetch' }));
     if (breakerOn) circuitRecordSuccess(host);
     reportCompletion(o, {
-      ok: true,
+      // Cycle #0143: derive the ok flag from the HTTP response, not from
+      // the absence of an exception. A 4xx answer is a failed call.
+      ok: responseOk(result.value),
       status: result.value && result.value.status ? result.value.status : null,
       durationMs: Date.now() - startedAt,
       retryCount: Math.max(0, attemptCount - 1)
@@ -401,6 +427,7 @@ module.exports = {
   classifyError,
   isTransientError,
   fetchWithRetry,
+  responseOk,
   parseRetryAfter,
   computeDelay,
   resetCircuitBreaker,

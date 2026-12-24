@@ -116,23 +116,135 @@ function recordTaskMetric(record, opts) {
 
 function taskMetricRecorder(label, taskId) { return function (i) { i = i || {}; var status = i.status; if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error'; recordTaskMetric({ label: label, task_id: taskId || null, duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0, status: status, retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0, ok: !!i.ok, error: i.error ? String(i.error).slice(0, 200) : null }); }; }
 
-function readRowsFrom(file, max) {
-  const out = [];
-  try {
-    if (!fs.existsSync(file)) return out;
-    const raw = fs.readFileSync(file, 'utf8');
-    const lines = raw.split('\n').filter(function (l) { return l.trim() !== ''; });
-    for (let i = 0; i < lines.length; i++) {
-      try {
-        out.push(JSON.parse(lines[i]));
-      } catch (_) {
-        // A half-written line from a crashed writer is skipped, not fatal.
-      }
+// ---------------------------------------------------------------------------
+// Bounded tail read (cycle #0143)
+// ---------------------------------------------------------------------------
+// The metrics file is append-only and is NEVER rotated, so readFileSync +
+// "parse every line" made every summary cost grow with the file size: the
+// production file already held 796 rows / 113 KB and it grows forever, while
+// the summary only ever needs the last ~200 rows.
+//
+// The tail read below therefore reads a BOUNDED byte window from the END of
+// the file and parses only the lines inside it. The rows are appended with
+// at = new Date().toISOString(), so the file order IS the time order and
+// the last N rows of a file always contain that file's contribution to the
+// global last N rows (see readTaskMetricsWithStats).
+
+// First chunk size and the growth factor: the window grows logarithmically,
+// so the overshoot stays bounded and the number of read() calls stays small.
+const TAIL_CHUNK_BYTES = 16 * 1024;
+const TAIL_CHUNK_MAX_BYTES = 512 * 1024;
+// Safety margin on top of the requested row count. The rows are written in
+// time order, so the margin only absorbs small clock adjustments.
+const TAIL_WINDOW_FACTOR = 1.25;
+
+function byteAt(fd, pos) {
+  const buf = Buffer.allocUnsafe(1);
+  const n = fs.readSync(fd, buf, 0, 1, pos);
+  if (n <= 0) return -1;
+  return buf[0];
+}
+
+// Parse the lines of a window. A malformed line (a half-written line from a
+// crashed writer) is skipped, never fatal.
+function parseWindowLines(lines) {
+  const rows = [];
+  let parsed = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.trim() === '') continue;
+    try {
+      rows.push(JSON.parse(line));
+      parsed += 1;
+    } catch (_) {
+      // A half-written line from a crashed writer is skipped, not fatal.
     }
-  } catch (_) {
-    return out;
   }
-  return out;
+  return { rows: rows, parsed: parsed };
+}
+
+// Split a window into candidate lines.
+//   headPartial -> the window starts in the middle of a line: the first
+//                  fragment is incomplete and must be dropped.
+// The trailing fragment is KEPT: a complete last line without a trailing
+// newline was parsed by the old whole-file reader, and a half-written one
+// simply fails to parse and is skipped.
+function windowLines(text, headPartial) {
+  const parts = text.split('\n');
+  return headPartial ? parts.slice(1) : parts;
+}
+
+/**
+ * Read the last max rows of an append-only metrics file, reading only a
+ * bounded byte window from the END of the file.
+ *
+ * @param {string} file
+ * @param {number} max
+ * @returns {{rows: object[], bytesRead: number, rowsParsed: number,
+ *            truncated: boolean, size: number}}
+ */
+function readRowsFromWithStats(file, max) {
+  const stats = { rows: [], bytesRead: 0, rowsParsed: 0, truncated: false, size: 0 };
+  try {
+    if (!file || !fs.existsSync(file)) return stats;
+    const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : null;
+    if (limit === null) {
+      // No limit -> the whole file (the legacy behaviour).
+      const raw = fs.readFileSync(file, 'utf8');
+      stats.bytesRead = Buffer.byteLength(raw, 'utf8');
+      stats.size = stats.bytesRead;
+      const parsed = parseWindowLines(raw.split('\n'));
+      stats.rows = parsed.rows;
+      stats.rowsParsed = parsed.parsed;
+      return stats;
+    }
+    const size = fs.statSync(file).size;
+    stats.size = size;
+    if (size <= 0) return stats;
+    const fd = fs.openSync(file, 'r');
+    const chunks = [];
+    let end = size;
+    let chunkBytes = TAIL_CHUNK_BYTES;
+    try {
+      while (end > 0) {
+        const len = Math.min(chunkBytes, end);
+        const start = end - len;
+        const buf = Buffer.allocUnsafe(len);
+        const read = fs.readSync(fd, buf, 0, len, start);
+        if (read <= 0) break;
+        chunks.unshift(buf.subarray(0, read));
+        stats.bytesRead += read;
+        end = start;
+        // The window starts mid-line unless the byte before it is a newline.
+        const headPartial = start > 0 && byteAt(fd, start - 1) !== 0x0a;
+        const counted = parseWindowLines(windowLines(Buffer.concat(chunks).toString('utf8'), headPartial));
+        if (counted.parsed >= limit) break;
+        chunkBytes = Math.min(chunkBytes * 2, TAIL_CHUNK_MAX_BYTES);
+      }
+      const headPartial = end > 0 && byteAt(fd, end - 1) !== 0x0a;
+      const parsed = parseWindowLines(windowLines(Buffer.concat(chunks).toString('utf8'), headPartial));
+      // Honour max: only the last limit rows are returned.
+      stats.rows = parsed.rows.length > limit ? parsed.rows.slice(-limit) : parsed.rows;
+      stats.rowsParsed = parsed.parsed;
+    } finally {
+      fs.closeSync(fd);
+    }
+    stats.truncated = stats.bytesRead < size;
+  } catch (_) {
+    return stats;
+  }
+  return stats;
+}
+
+/**
+ * Read the last N rows of a metrics file (oldest first).
+ *
+ * @param {string} file
+ * @param {number} max
+ * @returns {object[]}
+ */
+function readRowsFrom(file, max) {
+  return readRowsFromWithStats(file, max).rows;
 }
 
 /**
@@ -143,14 +255,45 @@ function readRowsFrom(file, max) {
  * @returns {object[]}
  */
 function readTaskMetrics(limit, opts) {
+  return readTaskMetricsWithStats(limit, opts).rows;
+}
+
+/**
+ * Same as readTaskMetrics, but it also reports how much of the file was
+ * actually read.
+ *
+ * The metrics file is append-only and is never rotated, so the read is
+ * bounded to a byte window at the END of the file. The rows are written in
+ * time order (at is the write timestamp), so the last N rows of a file
+ * always contain that file's contribution to the global last N rows: the
+ * merge below still sorts every candidate by at and slices the last N,
+ * exactly as before.
+ *
+ * @param {number} [limit]
+ * @param {{origin?: 'production'|'test'|'all'}} [opts] default: 'all'
+ * @returns {{rows: object[], bytesRead: number, rowsParsed: number, files: number}}
+ */
+function readTaskMetricsWithStats(limit, opts) {
   const max = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_LIMIT;
   const origin = normalizeOrigin((opts && opts.origin) ? opts.origin : 'all');
+  // Generous window per file (see TAIL_WINDOW_FACTOR): the merge below is
+  // still a global sort + slice, so the cross-file semantics do not change.
+  const window = Math.max(max, Math.ceil(max * TAIL_WINDOW_FACTOR));
+  const stats = { rows: [], bytesRead: 0, rowsParsed: 0, files: 0 };
   const rows = [];
   if (origin === 'production' || origin === 'all') {
-    rows.push.apply(rows, readRowsFrom(metricsPathFor('production'), max));
+    const part = readRowsFromWithStats(metricsPathFor('production'), window);
+    rows.push.apply(rows, part.rows);
+    stats.bytesRead += part.bytesRead;
+    stats.rowsParsed += part.rowsParsed;
+    stats.files += 1;
   }
   if (origin === 'test' || origin === 'all') {
-    rows.push.apply(rows, readRowsFrom(metricsPathFor('test'), max));
+    const part = readRowsFromWithStats(metricsPathFor('test'), window);
+    rows.push.apply(rows, part.rows);
+    stats.bytesRead += part.bytesRead;
+    stats.rowsParsed += part.rowsParsed;
+    stats.files += 1;
   }
   rows.sort(function (a, b) {
     const at = String((a && a.at) || '');
@@ -158,7 +301,8 @@ function readTaskMetrics(limit, opts) {
     if (at === bt) return 0;
     return at < bt ? -1 : 1;
   });
-  return rows.slice(-max);
+  stats.rows = rows.slice(-max);
+  return stats;
 }
 
 /**
@@ -209,7 +353,10 @@ function summarizeTaskMetrics(limit) {
 module.exports = {
   recordTaskMetric,
   taskMetricRecorder,
+  readRowsFrom,
+  readRowsFromWithStats,
   readTaskMetrics,
+  readTaskMetricsWithStats,
   summarizeTaskMetrics,
   metricsPath,
   metricsPathFor,

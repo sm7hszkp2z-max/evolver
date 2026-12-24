@@ -310,20 +310,22 @@
         "node validation/validate-historical-error-evidence.js",
         "node scripts/validate-modules.js ./src/gep/hubSearch ./src/gep/stagnationGuard",
         "node --test test/landedAssetBatch.test.js",
-        "node validation/validate-landed-asset-batch.js"
+        "node validation/validate-landed-asset-batch.js",
+        "node --test test/hubTelemetryOkFlag.test.js",
+        "node validation/validate-hub-telemetry-ok-flag.js"
       ],
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-20T17:12:52.165Z"
+          "created_at": "2026-12-24T17:24:20.959Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
-      "source_type": "generated",
-      "reused_asset_id": null,
-      "hub_asset_id": null
+      "source_type": "reference",
+      "reused_asset_id": "sha256:86d9e3df331cc6319fdcf92eb49d3f636c3cc481bd2a79ecaf6ca04eb0a0f67b",
+      "hub_asset_id": "sha256:86d9e3df331cc6319fdcf92eb49d3f636c3cc481bd2a79ecaf6ca04eb0a0f67b"
     },
     {
       "type": "Gene",
