@@ -30,6 +30,12 @@
 const fs = require('fs');
 const path = require('path');
 
+// Cycle #0144: the GEP ledger is a SECOND source of landing records. The
+// ledger (assets/gep/events.jsonl) is the only file in this repository above
+// the scan's size cap, so the tree walk skips it -- and it is exactly where
+// this repository records "reused_asset_id" for every Hub asset it landed.
+const landedLedger = require('./landedAssetLedger');
+
 const DEFAULT_WINDOW = 20;
 const DEFAULT_MIN_CYCLES = 5;
 const DEFAULT_VARIANCE_THRESHOLD = 0.01;
@@ -322,7 +328,12 @@ function defaultIgnorePaths() {
     // validation script carry asset ids as fixtures. A mention is not a
     // landing.
     path.resolve(__dirname, '..', '..', 'test', 'landedAssetBatch.test.js'),
-    path.resolve(__dirname, '..', '..', 'validation', 'validate-landed-asset-batch.js')
+    path.resolve(__dirname, '..', '..', 'validation', 'validate-landed-asset-batch.js'),
+    // Cycle #0144: the landed-asset ledger regression test and its
+    // validation script carry asset ids as fixtures. A mention is not a
+    // landing.
+    path.resolve(__dirname, '..', '..', 'test', 'landedAssetLedger.test.js'),
+    path.resolve(__dirname, '..', '..', 'validation', 'validate-landed-asset-ledger.js')
   ];
 }
 
@@ -458,6 +469,48 @@ function scanLandedAssets(assetIds, opts) {
 
   walk(root);
 
+  // Cycle #0144: the repository's own GEP ledger is a SECOND source of
+  // landing records. The tree walk skips assets/gep/events.jsonl (it is the
+  // only file in this repository above the 512 KB cap), yet that ledger is
+  // exactly where this repository records "reused_asset_id" for every Hub
+  // asset it landed. Before this patch an asset that this repository landed
+  // AND credited was reported as NOT landed, so the StagnationGuard printed
+  // verdict=ok and the cycle was free to re-land it.
+  //
+  // The ledger is read ONCE and cached by (path, size, mtimeMs): this scan
+  // is the hot path of every Hub search (cycle #0134 measured 666 ms of
+  // 1723 ms of hubSearch latency inside these tree walks), and re-reading a
+  // 1.27 MB file per candidate search would undo that batching win.
+  //
+  // This is a SEPARATE source: it does NOT change the scanned counter and
+  // it does NOT change the truncated flag. The reason codes are unchanged
+  // too: a ledger hit is an "asset_already_present" hit, and an id that is
+  // in neither the tree nor the ledger is still an "asset_not_found".
+  //
+  // FAIL OPEN: a missing or unreadable ledger simply contributes no ids.
+  const ledgerPath = o.ledgerPath
+    ? path.resolve(String(o.ledgerPath))
+    : landedLedger.defaultLedgerPath(root);
+  let ledgerInfo = null;
+  if (ignore.indexOf(ledgerPath) === -1) {
+    const ledger = landedLedger.readLedgerAssetIds(ledgerPath, { chunkBytes: o.ledgerChunkBytes });
+    if (ledger && ledger.ok && ledger.ids && ledger.ids.size > 0) {
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const bare = id.replace(/^sha256:/i, '');
+        if (ledger.ids.has(id) || ledger.ids.has(bare)) {
+          if (hitsById[id].indexOf(ledger.path) === -1) hitsById[id].push(ledger.path);
+        }
+      }
+    }
+    ledgerInfo = {
+      path: ledger.path,
+      ok: !!(ledger && ledger.ok),
+      cached: !!(ledger && ledger.cached),
+      ids: ledger && ledger.ids ? ledger.ids.size : 0
+    };
+  }
+
   res.scanned = scanned;
   res.truncated = truncated;
 
@@ -479,7 +532,13 @@ function scanLandedAssets(assetIds, opts) {
   // 20-candidate Hub search walks the repository tree exactly ONCE.
   if (typeof o.onScan === 'function') {
     try {
-      o.onScan({ ids: ids.length, scanned: scanned, truncated: truncated, root: root });
+      o.onScan({
+        ids: ids.length,
+        scanned: scanned,
+        truncated: truncated,
+        root: root,
+        ledger: ledgerInfo
+      });
     } catch (_) { /* a broken hook must never break the scan */ }
   }
   return res;
