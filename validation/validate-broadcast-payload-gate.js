@@ -79,9 +79,9 @@ function newEligible(capsule, streak) {
 // 1. the two best production capsules are broadcast-eligible again
 const capsuleA = findCapsule('capsule_1797268145496');
 const capsuleB = findCapsule('capsule_1797872971439');
-check('the best production capsule (files 4, lines 284) is broadcast-eligible',
+check('the best production capsule (capsule_1797268145496) is broadcast-eligible',
   !!capsuleA && newEligible(capsuleA, 6) === true);
-check('the second best production capsule (files 4, lines 894) is broadcast-eligible',
+check('the second best production capsule (capsule_1797872971439) is broadcast-eligible',
   !!capsuleB && newEligible(capsuleB, 3) === true);
 
 // 2. a 0-file capsule is still rejected, with the exact Hub error code

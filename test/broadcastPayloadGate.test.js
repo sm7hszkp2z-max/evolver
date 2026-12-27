@@ -44,9 +44,13 @@ const a2a = require('../src/gep/a2a');
 const CAPSULES_PATH = path.join(REPO_ROOT, 'assets', 'gep', 'capsules.json');
 
 // The two best production capsules. Before the fix both were rejected by the
-// lines<=200 branch of the broadcast gate.
-const CAPSULE_A = 'capsule_1797268145496'; // files 4, lines 284, score 0.93, streak 6
-const CAPSULE_B = 'capsule_1797872971439'; // files 4, lines 894, score 0.93, streak 3
+// lines<=200 branch of the broadcast gate (measured at the time of the fix:
+// files 4 / lines 284 / score 0.93 / streak 6 and files 4 / lines 894 /
+// score 0.93 / streak 3). The assertions below do NOT pin those numbers: the
+// capsule store is rewritten by every solidify, so only the contract and the
+// eligibility are asserted.
+const CAPSULE_A = 'capsule_1797268145496';
+const CAPSULE_B = 'capsule_1797872971439';
 
 function loadCapsules() {
   const raw = JSON.parse(fs.readFileSync(CAPSULES_PATH, 'utf8'));
@@ -85,11 +89,11 @@ function successEvents(capsuleId) {
 describe('broadcast payload gate (cycle #0146)', function () {
   it('the best production capsules are broadcast-eligible again', function () {
     const a = findCapsule(CAPSULE_A);
-    assert.equal(a.blast_radius.lines, 284);
+    assert.equal(a2a.hasPositiveBlastRadius(a.blast_radius), true);
     assert.equal(a2a.isCapsuleBroadcastEligible(a, { streak: 6 }), true);
 
     const b = findCapsule(CAPSULE_B);
-    assert.equal(b.blast_radius.lines, 894);
+    assert.equal(a2a.hasPositiveBlastRadius(b.blast_radius), true);
     assert.equal(a2a.isCapsuleBroadcastEligible(b, { streak: 3 }), true);
   });
 
