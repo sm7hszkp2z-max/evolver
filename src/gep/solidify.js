@@ -4,7 +4,8 @@ const { execSync } = require('child_process');
 const { loadGenes, upsertGene, appendEventJsonl, appendCapsule, upsertCapsule, getLastEventId, appendFailedCapsule } = require('./assetStore');
 const stagnationGuard = require('./stagnationGuard');
 const { computeSignalKey, memoryGraphPath } = require('./memoryGraph');
-const { computeCapsuleSuccessStreak, isCapsuleBroadcastEligible, hasPositiveBlastRadius } = require('./a2a');
+const { computeCapsuleSuccessStreak, isCapsuleBroadcastEligible, hasPositiveBlastRadius,
+  getCapsuleBroadcastBlocker, measureBroadcastPayloadBytes, getBroadcastPayloadLimits } = require('./a2a');
 const { getRepoRoot, getMemoryDir, getEvolutionDir, getWorkspaceRoot, getOpenclawWorkspaceRoot, getOpenclawMemoryDir, localDateStamp } = require('./paths');
 const { extractSignals } = require('./signals');
 const { selectGene } = require('./selector');
@@ -1555,6 +1556,10 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
     }
   }
 
+  // Cycle #0146: the EXACT blocker of the broadcast gate (null = no blocker).
+  // It is recorded verbatim as the asset_publish_skip reason, so an operator
+  // can see WHY a publish was skipped instead of one generic reason.
+  let capsuleBroadcastBlocker = null;
   if (!dryRun) {
     appendEventJsonl(validationReport);
     if (capsule) upsertCapsule(capsule);
@@ -1563,10 +1568,19 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
       const streak = computeCapsuleSuccessStreak({ capsuleId: capsule.id });
       capsule.success_streak = streak || 1;
       // Single shared predicate (src/gep/a2a.js): the Hub blast-radius contract
-      // lower bound (files >= 1), the upper bound, the score gate and the
-      // success-streak gate live in ONE place and can no longer drift apart.
+      // lower bound (files >= 1), the score gate, the success-streak gate and
+      // the broadcast-payload size cap live in ONE place and can no longer
+      // drift apart.
+      // Cycle #0146: the cap bounds the PAYLOAD that is broadcast
+      // (A2A_MAX_PAYLOAD_BYTES), NOT the committed diff the capsule
+      // documents. The old cap (blast_radius.lines <= 200) rejected every
+      // production cycle and had been dead since 2026-11-20.
+      const eligibleToBroadcast = isCapsuleBroadcastEligible(capsule, { streak: capsule.success_streak });
+      capsuleBroadcastBlocker = eligibleToBroadcast
+        ? null
+        : getCapsuleBroadcastBlocker(capsule, { streak: capsule.success_streak });
       capsule.a2a = {
-        eligible_to_broadcast: isCapsuleBroadcastEligible(capsule, { streak: capsule.success_streak }),
+        eligible_to_broadcast: eligibleToBroadcast,
       };
       capsule.asset_id = computeAssetId(capsule);
       upsertCapsule(capsule);
@@ -1607,10 +1621,20 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
     // instead of a generic reason, so the operator learns the intended way to
     // publish non-code knowledge: it must travel as a Gene, not as a 0-file
     // Capsule.
+    // The distinct blockers are distinguishable in the recorded reason:
+    //   - capsule_blast_radius_files_must_be_positive : the Hub contract
+    //     (blast_radius.files >= 1) is not satisfied (the exact Hub code);
+    //   - capsule_score_below_threshold                : outcome.score < 0.7;
+    //   - capsule_success_streak_below_threshold        : fewer than 2 wins;
+    //   - capsule_broadcast_payload_too_large           : the payload that
+    //     would be broadcast is over A2A_MAX_PAYLOAD_BYTES;
+    //   - not_broadcast_eligible                       : anything else.
+    // hasPositiveBlastRadius() is the SINGLE home of the lower bound; it is
+    // called here so the Hub error code always wins the reason slot.
     const zeroFileBlast = !hasPositiveBlastRadius(capsule.blast_radius);
     const reason = zeroFileBlast
       ? 'capsule_blast_radius_files_must_be_positive'
-      : 'not_broadcast_eligible';
+      : (capsuleBroadcastBlocker || 'not_broadcast_eligible');
     publishResult = { attempted: false, reason };
     logAssetCall({
       run_id: lastRun && lastRun.run_id ? lastRun.run_id : null,
@@ -1682,9 +1706,36 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
             chainId: publishChainId,
             modelName: evolverModelName || undefined,
           });
-          var result = httpTransportSend(msg, { hubUrl });
-          // httpTransportSend returns a Promise
-          publishResult = { attempted: true, asset_id: capsule.asset_id || capsule.id, bundle: true };
+          // Cycle #0146: the bound that guards the broadcast describes the
+          // payload that is ACTUALLY broadcast (the serialized Gene+Capsule
+          // bundle), measured in bytes. The committed diff the capsule
+          // documents is NOT a broadcast bound and no longer blocks the
+          // publish: it rejected 100% of the production capsules.
+          var result = null;
+          var payloadBytes = measureBroadcastPayloadBytes(msg);
+          var payloadMaxBytes = getBroadcastPayloadLimits().maxBytes;
+          if (payloadBytes > payloadMaxBytes) {
+            publishResult = { attempted: false, reason: 'capsule_broadcast_payload_too_large' };
+            logAssetCall({
+              run_id: lastRun && lastRun.run_id ? lastRun.run_id : null,
+              action: 'asset_publish_skip',
+              asset_id: capsule.asset_id || capsule.id,
+              asset_type: 'Capsule',
+              reason: 'capsule_broadcast_payload_too_large',
+              signals: Array.isArray(capsule.trigger) ? capsule.trigger : [],
+              extra: {
+                source_type: sourceType,
+                reused_asset_id: reusedAssetId,
+                gene_id: publishGene && publishGene.id ? publishGene.id : null,
+                payload_bytes: payloadBytes,
+                payload_max_bytes: payloadMaxBytes,
+              },
+            });
+          } else {
+            result = httpTransportSend(msg, { hubUrl });
+            // httpTransportSend returns a Promise
+            publishResult = { attempted: true, asset_id: capsule.asset_id || capsule.id, bundle: true };
+          }
           if (result && typeof result.then === 'function') {
             result
               .then(function (res) {

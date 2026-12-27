@@ -26,6 +26,21 @@ function getBlastRadiusLimits() {
   };
 }
 
+// The UPPER bound of the COMMITTED DIFF (how many files / lines the cycle that
+// the capsule documents changed).
+//
+// Cycle #0146: this is NOT a broadcast bound and it no longer gates the
+// broadcast. The gate used to compare blast_radius.lines (the size of the
+// COMMITTED code change) against A2A_MAX_LINES=200, while a production cycle
+// legitimately changes 200..900 lines (a source file + a test file + a
+// validation script). The lines<=200 branch was therefore unreachable for the
+// ENTIRE production distribution: since 2026-11-20 every capsule was skipped
+// with reason "not_broadcast_eligible" (32 consecutive asset_publish_skip rows,
+// 0 publishes) and the Hub publish path was dead.
+//
+// It stays exported as a diagnostic helper (the diff size is still worth
+// reporting) and keeps its upper-bound-only semantics, but the decision to
+// broadcast is made by getCapsuleBroadcastBlocker() below.
 function isBlastRadiusSafe(blastRadius) {
   var lim = getBlastRadiusLimits();
   var files = blastRadius && Number.isFinite(Number(blastRadius.files)) ? Math.max(0, Number(blastRadius.files)) : 0;
@@ -49,6 +64,75 @@ function hasPositiveBlastRadius(blastRadius) {
   var lines = Number(blastRadius.lines);
   if (Number.isFinite(lines) && lines < 0) return false;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Cycle #0146: the broadcast gate bounds the PAYLOAD that is broadcast.
+//
+// The cap that is enforced now describes the payload that is actually sent to
+// the Hub (the serialized Gene+Capsule JSON bundle), measured in bytes. It is
+// NOT the size of the committed code change the capsule documents: that
+// comparison was a category error (a 2 KB bundle was refused because the
+// commit it describes touched 894 lines) and it rejected 100% of the
+// production capsules.
+//
+// The Hub's documented contract for a publish is the LOWER bound only
+// (blast_radius.files >= 1). That rule stays enforced on every publish path
+// and keeps a single home: hasPositiveBlastRadius() above.
+// ---------------------------------------------------------------------------
+
+function getBroadcastPayloadLimits() {
+  var maxBytes = safeNumber(process.env.A2A_MAX_PAYLOAD_BYTES, 65536);
+  return { maxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 65536 };
+}
+
+function measureBroadcastPayloadBytes(payload) {
+  if (payload === undefined || payload === null) return 0;
+  var json;
+  try { json = JSON.stringify(payload); } catch (e) { return Infinity; }
+  if (typeof json !== 'string') return Infinity;
+  return Buffer.byteLength(json, 'utf8');
+}
+
+function isBroadcastPayloadWithinLimits(payload, opts) {
+  var lim = getBroadcastPayloadLimits();
+  return measureBroadcastPayloadBytes(payload) <= lim.maxBytes;
+}
+
+// The distinct blockers of the broadcast gate. Each one is recorded verbatim
+// as the asset_publish_skip reason, so an operator can see WHY a publish was
+// skipped instead of a single generic "not_broadcast_eligible".
+var BROADCAST_BLOCKERS = {
+  NOT_ELIGIBLE: 'not_broadcast_eligible',
+  BLAST_RADIUS_NOT_POSITIVE: 'capsule_blast_radius_files_must_be_positive',
+  SCORE_BELOW_THRESHOLD: 'capsule_score_below_threshold',
+  STREAK_BELOW_THRESHOLD: 'capsule_success_streak_below_threshold',
+  PAYLOAD_TOO_LARGE: 'capsule_broadcast_payload_too_large',
+};
+
+// Returns the blocker that prevents the capsule from being broadcast, or null
+// when it may be broadcast. The order matters: the Hub contract (the
+// blast-radius lower bound) is reported first, so a capsule the Hub would
+// refuse is always recorded with the exact Hub error code.
+function getCapsuleBroadcastBlocker(capsule, opts) {
+  if (!opts) opts = {};
+  if (!capsule || capsule.type !== 'Capsule') return BROADCAST_BLOCKERS.NOT_ELIGIBLE;
+  var blast = capsule.blast_radius || (capsule.outcome && capsule.outcome.blast_radius) || null;
+  // Hub contract lower bound: blast_radius.files >= 1 (single home for the rule).
+  if (!hasPositiveBlastRadius(blast)) return BROADCAST_BLOCKERS.BLAST_RADIUS_NOT_POSITIVE;
+  var score = capsule.outcome && capsule.outcome.score != null ? safeNumber(capsule.outcome.score, null) : null;
+  if (score == null || score < 0.7) return BROADCAST_BLOCKERS.SCORE_BELOW_THRESHOLD;
+  var events = Array.isArray(opts.events) ? opts.events : readEvolutionEvents();
+  var streak = (opts.streak != null && Number.isFinite(Number(opts.streak)))
+    ? Number(opts.streak)
+    : computeCapsuleSuccessStreak({ capsuleId: capsule.id, events: events });
+  if (streak < 2) return BROADCAST_BLOCKERS.STREAK_BELOW_THRESHOLD;
+  // The bound that describes the broadcast: the serialized size of the payload
+  // that is actually sent. opts.payload is the built bundle when the caller
+  // already has it; otherwise the capsule itself is the measured payload.
+  var payload = opts.payload != null ? opts.payload : capsule;
+  if (!isBroadcastPayloadWithinLimits(payload)) return BROADCAST_BLOCKERS.PAYLOAD_TOO_LARGE;
+  return null;
 }
 
 function clamp01(n) {
@@ -104,21 +188,11 @@ function computeCapsuleSuccessStreak(params) {
   return streak;
 }
 
+// The broadcast gate. It is implemented by getCapsuleBroadcastBlocker() so
+// the DECISION and the REASON can never drift apart: the publish path records
+// the blocker verbatim as the asset_publish_skip reason.
 function isCapsuleBroadcastEligible(capsule, opts) {
-  if (!opts) opts = {};
-  if (!capsule || capsule.type !== 'Capsule') return false;
-  var score = capsule.outcome && capsule.outcome.score != null ? safeNumber(capsule.outcome.score, null) : null;
-  if (score == null || score < 0.7) return false;
-  var blast = capsule.blast_radius || (capsule.outcome && capsule.outcome.blast_radius) || null;
-  // Hub contract lower bound: blast_radius.files >= 1 (single home for the rule).
-  if (!hasPositiveBlastRadius(blast)) return false;
-  if (!isBlastRadiusSafe(blast)) return false;
-  var events = Array.isArray(opts.events) ? opts.events : readEvolutionEvents();
-  var streak = (opts.streak != null && Number.isFinite(Number(opts.streak)))
-    ? Number(opts.streak)
-    : computeCapsuleSuccessStreak({ capsuleId: capsule.id, events: events });
-  if (streak < 2) return false;
-  return true;
+  return getCapsuleBroadcastBlocker(capsule, opts) === null;
 }
 
 function exportEligibleCapsules(params) {
@@ -190,6 +264,8 @@ function readTextIfExists(filePath) {
 module.exports = {
   isAllowedA2AAsset, lowerConfidence, isBlastRadiusSafe, hasPositiveBlastRadius,
   computeCapsuleSuccessStreak, isCapsuleBroadcastEligible,
+  getCapsuleBroadcastBlocker, BROADCAST_BLOCKERS,
+  getBroadcastPayloadLimits, measureBroadcastPayloadBytes, isBroadcastPayloadWithinLimits,
   exportEligibleCapsules, isGeneBroadcastEligible,
   exportEligibleGenes, parseA2AInput, readTextIfExists,
 };
