@@ -21,6 +21,15 @@
 //   * src/evolve.js really passes the verdict to the selector and the builder
 //   * the solidify run state records the aligned INNOVATE selection
 //
+// Cycle #0147: the last bullet used to be asserted UNCONDITIONALLY. Every
+// "node index.js run" OVERWRITES last_run, so the section demanded an
+// INNOVATE alignment even on a cycle whose guard verdict was verdict=ok --
+// i.e. the assertion was invalidated by the very pipeline it validates. The
+// section is now CONDITIONAL on the guard verdict recorded in the run state:
+// when the directive is active the alignment MUST be there, when it is not the
+// state must NOT claim a stagnation override and must stay internally
+// consistent.
+//
 // Usage: node validation/validate-stagnation-directive-binding.js
 // ---------------------------------------------------------------------------
 const fs = require('fs');
@@ -173,23 +182,82 @@ if (!fs.existsSync(statePath)) {
 } else {
   const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   const lr = state.last_run || {};
-  check('the run state selects the INNOVATE gene', lr.selected_gene_id === GENE_ID, String(lr.selected_gene_id));
-  check('the mutation category is innovate', lr.mutation && lr.mutation.category === 'innovate', lr.mutation && lr.mutation.category);
-  check('the mutation targets the INNOVATE gene', lr.mutation && lr.mutation.target === 'gene:' + GENE_ID, lr.mutation && lr.mutation.target);
-  check(
-    'the stale gene-category alignment signal is gone',
-    lr.mutation && (lr.mutation.trigger_signals || []).indexOf('align:mutation_category_gene_category_alignment') === -1
-  );
-  check('the stale category_override is gone', !(lr.mutation && lr.mutation.category_override));
-  check('the selector records the INNOVATE gene', lr.selector && lr.selector.selected === GENE_ID, lr.selector && lr.selector.selected);
+  const guard = lr.stagnation_guard || null;
   const stateOverride = ((lr.selector && lr.selector.reason) || []).filter(function (r) {
     return String(r).indexOf('stagnation directive override') !== -1;
   });
-  check('the selector decision records the stagnation override', stateOverride.length === 1, String(stateOverride.length));
-  check(
-    'the guard verdict is still recorded',
-    lr.stagnation_guard && lr.stagnation_guard.verdict === 'stalled' && lr.stagnation_guard.reason === 'stable_success_plateau'
-  );
+
+  // The stagnation directive is only ACTIVE when the guard reported a
+  // stalled plateau. Cycle #0147: the section below used to assert the
+  // INNOVATE alignment unconditionally, but every "node index.js run"
+  // OVERWRITES last_run. On a cycle whose guard verdict is verdict=ok the
+  // directive is NOT active, no INNOVATE alignment is required, and the old
+  // assertion failed on correct data.
+  const directiveActive = !!guard && guard.verdict === 'stalled' && guard.reason === 'stable_success_plateau';
+
+  if (directiveActive) {
+    console.log('[validate-stagnation-directive-binding] the guard verdict is stalled -> the directive is active');
+    check('the run state selects the INNOVATE gene', lr.selected_gene_id === GENE_ID, String(lr.selected_gene_id));
+    check('the mutation category is innovate', lr.mutation && lr.mutation.category === 'innovate', lr.mutation && lr.mutation.category);
+    check('the mutation targets the INNOVATE gene', lr.mutation && lr.mutation.target === 'gene:' + GENE_ID, lr.mutation && lr.mutation.target);
+    check(
+      'the stale gene-category alignment signal is gone',
+      lr.mutation && (lr.mutation.trigger_signals || []).indexOf('align:mutation_category_gene_category_alignment') === -1
+    );
+    check('the stale category_override is gone', !(lr.mutation && lr.mutation.category_override));
+    check('the selector records the INNOVATE gene', lr.selector && lr.selector.selected === GENE_ID, lr.selector && lr.selector.selected);
+    check('the selector decision records the stagnation override', stateOverride.length === 1, String(stateOverride.length));
+    check(
+      'the guard verdict is still recorded',
+      lr.stagnation_guard && lr.stagnation_guard.verdict === 'stalled' && lr.stagnation_guard.reason === 'stable_success_plateau'
+    );
+  } else {
+    console.log('[validate-stagnation-directive-binding] the guard verdict is not stalled -> the directive is inactive, the complementary invariant applies');
+    check(
+      'the guard verdict is recorded',
+      !!guard && typeof guard.verdict === 'string' && guard.verdict !== '' && typeof guard.reason === 'string' && guard.reason !== '',
+      JSON.stringify(guard)
+    );
+    check(
+      'the selector decision does not claim a stagnation directive override',
+      stateOverride.length === 0,
+      String(stateOverride.length)
+    );
+    check(
+      'the mutation carries no stagnation-directive category override',
+      !(lr.mutation && lr.mutation.category_override && lr.mutation.category_override.reason === 'stagnation_directive_intent'),
+      JSON.stringify(lr.mutation && lr.mutation.category_override)
+    );
+    const alignSignal = !!(lr.mutation && (lr.mutation.trigger_signals || []).indexOf('align:mutation_category_gene_category_alignment') !== -1);
+    const co = lr.mutation && lr.mutation.category_override;
+    // The gene-category alignment signal is only STALE when it contradicts
+    // the category that was actually applied. Without an active directive the
+    // alignment is the correct behaviour (the mutation category follows the
+    // gene category), so the signal is legitimate there.
+    check(
+      'the gene-category alignment signal is not stale',
+      !alignSignal || !!(co && co.reason === 'gene_category_alignment' && co.applied_category === co.gene_category && co.applied_category === lr.mutation.category),
+      JSON.stringify({ align_signal: alignSignal, category_override: co || null, category: lr.mutation && lr.mutation.category })
+    );
+    const selectedGene = (Array.isArray(genesRaw.genes) ? genesRaw.genes : []).find(function (g) {
+      return g && g.id === lr.selected_gene_id;
+    });
+    check(
+      'without an active directive the mutation category follows the selected gene category',
+      !selectedGene || !!(lr.mutation && lr.mutation.category === selectedGene.category),
+      selectedGene ? String(lr.mutation && lr.mutation.category) + ' vs ' + selectedGene.category : 'the selected gene is not in the pool'
+    );
+    check(
+      'the selector and the run agree on the selected gene',
+      !!lr.selector && lr.selector.selected === lr.selected_gene_id,
+      String(lr.selector && lr.selector.selected) + ' vs ' + String(lr.selected_gene_id)
+    );
+    check(
+      'the mutation targets the selected gene',
+      !!lr.mutation && lr.mutation.target === 'gene:' + lr.selected_gene_id,
+      String(lr.mutation && lr.mutation.target)
+    );
+  }
 }
 
 if (failures.length > 0) {
