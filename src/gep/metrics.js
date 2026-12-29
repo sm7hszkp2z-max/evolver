@@ -87,6 +87,73 @@ function detectOrigin() {
   return 'production';
 }
 
+// ---------------------------------------------------------------------------
+// Loopback detection (cycle #0148)
+// ---------------------------------------------------------------------------
+// The validation scripts publish to a LOCAL FAKE Hub on 127.0.0.1. That
+// traffic is a SIMULATION, never real Hub traffic, so its metric row must
+// land in the TEST file. Otherwise every validation run appends a fake
+// failure to the production telemetry file and the [HubTelemetry] summary
+// reports a broken Hub while every real Hub call answered 200.
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '::1', '0:0:0:0:0:0:0:1'];
+
+/**
+ * Is this url a LOOPBACK (local fake server) address?
+ *
+ * @param {string} url
+ * @returns {boolean}
+ */
+function isLoopbackUrl(url) {
+  if (!url) return false;
+  var raw = String(url).trim();
+  if (!raw) return false;
+  if (raw.indexOf('://') === -1) raw = 'http://' + raw;
+  var host = '';
+  try {
+    host = new URL(raw).hostname;
+  } catch (_) {
+    return false;
+  }
+  host = String(host || '').toLowerCase();
+  // An IPv6 hostname is returned with the brackets: [::1] -> ::1
+  if (host.charAt(0) === '[' && host.charAt(host.length - 1) === ']') host = host.slice(1, host.length - 1);
+  if (!host) return false;
+  if (LOOPBACK_HOSTS.indexOf(host) !== -1) return true;
+  // the whole 127.0.0.0/8 block is loopback
+  if (host.indexOf('127.') === 0) {
+    var parts = host.split('.');
+    if (parts.length === 4) {
+      var allNumeric = true;
+      for (var i = 0; i < 4; i++) {
+        var octet = Number(parts[i]);
+        if (!Number.isFinite(octet) || octet < 0 || octet > 255 || parts[i] === '') {
+          allNumeric = false;
+          break;
+        }
+      }
+      if (allNumeric) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The origin a metric row for a call to this url must use.
+ *
+ * A loopback url is ALWAYS a simulation, so it always resolves to the test
+ * origin - even when the environment forces the production origin. Every
+ * other url keeps the environment semantics (detectOrigin()).
+ *
+ * @param {string} url
+ * @param {'production'|'test'} [fallback]
+ * @returns {'production'|'test'}
+ */
+function originForUrl(url, fallback) {
+  if (isLoopbackUrl(url)) return 'test';
+  var f = fallback ? normalizeOrigin(fallback) : null;
+  return f || detectOrigin();
+}
+
 /**
  * Append one metric record. Never throws: a metrics write must not break an
  * evolution cycle.
@@ -114,7 +181,33 @@ function recordTaskMetric(record, opts) {
   }
 }
 
-function taskMetricRecorder(label, taskId) { return function (i) { i = i || {}; var status = i.status; if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error'; recordTaskMetric({ label: label, task_id: taskId || null, duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0, status: status, retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0, ok: !!i.ok, error: i.error ? String(i.error).slice(0, 200) : null }); }; }
+/**
+ * Build a recorder that appends one metric row per completed call.
+ *
+ * @param {string} label
+ * @param {string|null} [taskId]
+ * @param {{origin?: 'production'|'test'}} [opts] an EXPLICIT origin. When it
+ *        is given it wins over the environment detection (detectOrigin()).
+ *        The transports that know their traffic is a simulation (a loopback
+ *        hub url, cycle #0148) use it.
+ */
+function taskMetricRecorder(label, taskId, opts) {
+  var forcedOrigin = (opts && opts.origin) ? normalizeOrigin(opts.origin) : null;
+  return function (i) {
+    i = i || {};
+    var status = i.status;
+    if (status === undefined || status === null || status === '') status = i.ok ? 'ok' : 'error';
+    recordTaskMetric({
+      label: label,
+      task_id: taskId || null,
+      duration_ms: Number.isFinite(Number(i.durationMs)) ? Number(i.durationMs) : 0,
+      status: status,
+      retry_count: Number.isFinite(Number(i.retryCount)) ? Number(i.retryCount) : 0,
+      ok: !!i.ok,
+      error: i.error ? String(i.error).slice(0, 200) : null,
+    }, forcedOrigin ? { origin: forcedOrigin } : undefined);
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Bounded tail read (cycle #0143)
@@ -353,6 +446,8 @@ function summarizeTaskMetrics(limit) {
 module.exports = {
   recordTaskMetric,
   taskMetricRecorder,
+  isLoopbackUrl,
+  originForUrl,
   readRowsFrom,
   readRowsFromWithStats,
   readTaskMetrics,

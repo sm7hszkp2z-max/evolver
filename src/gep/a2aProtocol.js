@@ -432,7 +432,15 @@ function httpTransportSend(message, opts) {
   var timeoutMs = Number(o.timeoutMs || process.env.HUB_TRANSPORT_TIMEOUT_MS);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) timeoutMs = 15000;
   var startedAt = Date.now();
-  var record = require('./metrics').taskMetricRecorder('hub_publish', null);
+  // Cycle #0148: a publish to a LOOPBACK hub url talks to a LOCAL FAKE Hub
+  // (the validation scripts and the test suite), so it is a SIMULATION and
+  // never real Hub traffic. Its metric row must land in the TEST file,
+  // otherwise every validation run appends a fake failure to the production
+  // telemetry file and the production Hub looks broken (count=200 ok=192
+  // failed=8 while every real Hub call answered 200).
+  var metricsModule = require('./metrics');
+  var metricOrigin = metricsModule.isLoopbackUrl(hubUrl) ? 'test' : null;
+  var record = metricsModule.taskMetricRecorder('hub_publish', null, metricOrigin ? { origin: metricOrigin } : null);
   // Cycle #0135 (Hub asset sha256:c078096fc7b5849be9b106c3de49f4f93367e555bbe70f09805ee8b160b146d9):
   // the publish was the LAST Hub A2A POST still using a single raw fetch(). A
   // transient 5xx / 429 / connection reset lost the publish outright, the

@@ -14,6 +14,11 @@
 // Run: node validation/validate-publish-contract.js
 // Exit code 0 = every check passed.
 
+// Cycle #0148: this validator publishes to a LOCAL FAKE Hub on 127.0.0.1, so
+// every metric row it produces is a SIMULATION row. Force the test origin so
+// those rows can never land in the production telemetry file.
+process.env.EVOLVER_TELEMETRY_ORIGIN = 'test';
+
 const fs = require('fs');
 const path = require('path');
 const http = require('http');

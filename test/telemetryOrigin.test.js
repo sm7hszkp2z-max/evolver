@@ -28,6 +28,8 @@ const path = require('node:path');
 if (!process.env.NODE_TEST_CONTEXT) process.env.NODE_TEST_CONTEXT = 'child-v8';
 
 const metrics = require('../src/gep/metrics');
+const http = require('node:http');
+const a2aProtocol = require('../src/gep/a2aProtocol');
 
 function readRows(file) {
   if (!fs.existsSync(file)) return [];
@@ -125,5 +127,116 @@ test('a row forced to the production origin lands in the production file and is 
     assert.strictEqual(summary.count, 1, 'the production row must be counted');
     assert.strictEqual(summary.ok, 1);
     assert.strictEqual(summary.failed, 0);
+  });
+});
+
+// --- cycle #0148: a LOOPBACK publish is a simulation, never production ------
+//
+// The validation scripts publish to a LOCAL FAKE Hub on 127.0.0.1. Those rows
+// used to land in the PRODUCTION telemetry file, so every validation run made
+// the real Hub look broken ([HubTelemetry] count=200 ok=192 failed=8 while
+// every real Hub call answered 200).
+//
+// The tests below force the production origin on purpose: only the LOOPBACK
+// rule may keep the simulation row out of the production file.
+
+function withTempEvolutionDirAsync(fn) {
+  return new Promise(function (resolve, reject) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gep-telemetry-origin-'));
+    const savedDir = process.env.EVOLUTION_DIR;
+    const savedOrigin = process.env.EVOLVER_TELEMETRY_ORIGIN;
+    process.env.EVOLUTION_DIR = dir;
+    delete process.env.EVOLVER_TELEMETRY_ORIGIN;
+    function restore() {
+      if (savedDir === undefined) delete process.env.EVOLUTION_DIR;
+      else process.env.EVOLUTION_DIR = savedDir;
+      if (savedOrigin === undefined) delete process.env.EVOLVER_TELEMETRY_ORIGIN;
+      else process.env.EVOLVER_TELEMETRY_ORIGIN = savedOrigin;
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    }
+    Promise.resolve()
+      .then(function () { return fn(dir); })
+      .then(function (v) { restore(); resolve(v); },
+            function (e) { restore(); reject(e); });
+  });
+}
+
+function startFakeHub(status, body) {
+  return new Promise(function (resolve) {
+    const server = http.createServer(function (req, res) {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    });
+    server.listen(0, '127.0.0.1', function () {
+      resolve({ server: server, port: server.address().port });
+    });
+  });
+}
+
+function closeServer(server) {
+  return new Promise(function (resolve) { server.close(function () { resolve(); }); });
+}
+
+test('isLoopbackUrl recognises the local fake Hub addresses only', function () {
+  assert.strictEqual(metrics.isLoopbackUrl('http://127.0.0.1:8080'), true);
+  assert.strictEqual(metrics.isLoopbackUrl('http://localhost:8080/a2a/publish'), true);
+  assert.strictEqual(metrics.isLoopbackUrl('http://[::1]:8080'), true);
+  assert.strictEqual(metrics.isLoopbackUrl('http://0.0.0.0:8080'), true);
+  assert.strictEqual(metrics.isLoopbackUrl('http://127.1.2.3:8080'), true);
+  assert.strictEqual(metrics.isLoopbackUrl('https://hub.evomap.dev'), false);
+  assert.strictEqual(metrics.isLoopbackUrl(''), false);
+  assert.strictEqual(metrics.isLoopbackUrl(null), false);
+});
+
+test('a publish to a loopback hub url never lands in the production file', async function () {
+  await withTempEvolutionDirAsync(async function () {
+    // Force the production origin on purpose: the LOOPBACK url alone must
+    // keep the simulation row out of the production file.
+    process.env.EVOLVER_TELEMETRY_ORIGIN = 'production';
+    const fake = await startFakeHub(400, { error: 'capsule_blast_radius_files_must_be_positive' });
+    try {
+      await a2aProtocol.httpTransportSend(
+        { message_type: 'publish', payload: { capsule: {} } },
+        { hubUrl: 'http://127.0.0.1:' + fake.port }
+      );
+    } finally {
+      await closeServer(fake.server);
+    }
+
+    const productionRows = readRows(metrics.metricsPathFor('production'));
+    assert.strictEqual(
+      productionRows.filter(function (r) { return r.label === 'hub_publish'; }).length,
+      0,
+      'a loopback publish must NOT append a row to the production file'
+    );
+
+    const testRows = readRows(metrics.metricsPathFor('test'))
+      .filter(function (r) { return r.label === 'hub_publish'; });
+    assert.strictEqual(testRows.length, 1, 'the simulation row must land in the test file');
+    assert.strictEqual(testRows[0].origin, 'test', 'the simulation row must be stamped origin=test');
+  });
+});
+
+test('a publish to a real hub url still lands in the production file', async function () {
+  await withTempEvolutionDirAsync(async function () {
+    process.env.EVOLVER_TELEMETRY_ORIGIN = 'production';
+    const fakeResponse = {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: function () { return Promise.resolve(JSON.stringify({ ok: true, payload: { accepted: true } })); },
+    };
+    await a2aProtocol.httpTransportSend(
+      { message_type: 'publish', payload: { capsule: {} } },
+      {
+        hubUrl: 'http://hub.example.invalid',
+        fetchImpl: function () { return Promise.resolve(fakeResponse); },
+      }
+    );
+
+    const productionRows = readRows(metrics.metricsPathFor('production'))
+      .filter(function (r) { return r.label === 'hub_publish'; });
+    assert.strictEqual(productionRows.length, 1, 'a real publish must still land in the production file');
+    assert.strictEqual(productionRows[0].origin, 'production', 'a real publish stays a production row');
   });
 });
