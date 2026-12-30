@@ -140,3 +140,48 @@ describe('isHighRiskMutationAllowed', () => {
     assert.ok(!isHighRiskMutationAllowed({ rigor: 0.8, risk_tolerance: 0.6 }));
   });
 });
+// [Cycle #0149] A cycle whose selector MATCHED the generic-process
+// boilerplate gene names no defect and no target file, so the planned
+// mutation must be an honest no-op instead of the placeholder target
+// gene:gene_auto_c26ae3c2 plus a generic "improve success rate" effect.
+const { NO_ACTIONABLE_TARGET, NO_ACTIONABLE_EFFECT } = require('../src/gep/mutation');
+
+const BOILERPLATE_STRATEGY = [
+  'Extract structured signals from logs and user instructions',
+  'Select an existing Gene by signals match (no improvisation)',
+  'Estimate blast radius (files, lines) before editing and record it',
+  'Apply smallest reversible patch',
+  'Validate using declared validation steps; rollback on failure',
+  'Solidify knowledge: append EvolutionEvent, update Gene/Capsule store',
+];
+
+const REAL_STRATEGY = [
+  'Extract signals and determine selection rationale via Selector JSON',
+  'Prefer reusing existing Gene/Capsule; only create if no match exists',
+];
+
+describe('buildMutation -- a boilerplate-matched gene is not a work item (cycle #0149)', () => {
+  it('gives a boilerplate-matched gene the honest no-op target and effect', () => {
+    const m = buildMutation({
+      signals: ['external_task', 'no_actionable_signals'],
+      selectedGene: { id: 'gene_auto_c26ae3c2', category: 'optimize', strategy: BOILERPLATE_STRATEGY },
+    });
+    assert.equal(m.target, NO_ACTIONABLE_TARGET);
+    assert.ok(m.expected_effect.includes('no actionable signal observed'));
+    assert.notEqual(m.target, 'gene:gene_auto_c26ae3c2');
+  });
+
+  it('keeps gene:<id> for a gene that carries a real strategy', () => {
+    const m = buildMutation({
+      signals: ['external_task', 'no_actionable_signals'],
+      selectedGene: { id: 'gene_gep_optimize_prompt_and_assets', category: 'optimize', strategy: REAL_STRATEGY },
+    });
+    assert.equal(m.target, 'gene:gene_gep_optimize_prompt_and_assets');
+  });
+
+  it('keeps the honest target for the no-gene-matched path', () => {
+    const m = buildMutation({ signals: ['no_actionable_signals'] });
+    assert.equal(m.target, NO_ACTIONABLE_TARGET);
+    assert.equal(m.expected_effect, NO_ACTIONABLE_EFFECT);
+  });
+});

@@ -2,6 +2,7 @@
 // mutation builder as well, otherwise the planned INNOVATE intent is silently
 // downgraded to the category of the selected gene.
 var { isStagnationDirectiveActive } = require('./selector');
+var { isGenericProcessStrategy } = require('./genericStrategy');
 
 function clamp01(x) {
   const n = Number(x);
@@ -202,14 +203,22 @@ function buildMutation({
   // invented work item: the generic target/effect are placeholders, so
   // use explicit honest ones when no gene was selected either.
   const noActionableSignal = hasNoActionableSignal(signals) && !selectedGene;
+  // [Cycle #0149] The MATCHED path can carry the very same hole cycle #0126
+  // closed for the NO-GENE-MATCHED path: a selected gene whose strategy is the
+  // generic process boilerplate names no defect and no target file, so it is
+  // not a work item either. Such a cycle must be planned as an honest no-op
+  // instead of recording the placeholder target gene:<boilerplate> together
+  // with a generic "improve success rate" effect.
+  const boilerplateGene = !!(selectedGene && selectedGene.id && isGenericProcessStrategy(selectedGene.strategy));
+  const honestNoWorkItem = noActionableSignal || boilerplateGene;
   const base = {
     type: 'Mutation',
     id: `mut_${ts}`,
     category,
     trigger_signals: triggerSignals,
-    target: String(target || (noActionableSignal ? NO_ACTIONABLE_TARGET : targetFromGene(selectedGene))),
+    target: String(target || (honestNoWorkItem ? NO_ACTIONABLE_TARGET : targetFromGene(selectedGene))),
     expected_effect: String(
-      expected_effect || (noActionableSignal ? NO_ACTIONABLE_EFFECT : expectedEffectFromCategory(category))
+      expected_effect || (honestNoWorkItem ? NO_ACTIONABLE_EFFECT : expectedEffectFromCategory(category))
     ),
     risk_level: 'low',
   };
@@ -318,5 +327,7 @@ module.exports = {
   geneCategoryOf,
   resolveMutationCategory,
   mutationCategoryFromContext,
+  NO_ACTIONABLE_TARGET,
+  NO_ACTIONABLE_EFFECT,
 };
 

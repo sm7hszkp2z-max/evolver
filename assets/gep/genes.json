@@ -314,14 +314,15 @@
         "node --test test/landedAssetBatch.test.js",
         "node validation/validate-landed-asset-batch.js",
         "node --test test/hubTelemetryOkFlag.test.js",
-        "node validation/validate-hub-telemetry-ok-flag.js"
+        "node validation/validate-hub-telemetry-ok-flag.js",
+        "node validation/validate-mutation-boilerplate-target.js"
       ],
       "epigenetic_marks": [
         {
           "context": "linux/x64/v24.22.1",
           "boost": 0.5,
           "reason": "reinforced_by_success",
-          "created_at": "2026-12-29T17:12:53.376Z"
+          "created_at": "2026-12-30T17:11:54.270Z"
         }
       ],
       "asset_id": "sha256:18533a9787577760645f648136da7501c3a9a6668110cf533723dcfabd310152",
