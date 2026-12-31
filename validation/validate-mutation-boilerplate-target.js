@@ -114,16 +114,94 @@ if (fs.existsSync(statePath)) {
   }
   check('the run state does not plan a boilerplate gene as the work item', !pointsAtBoilerplate, target);
   check('the run state carries no generic placeholder effect', effect !== GENERIC_PLACEHOLDER_EFFECT, effect);
-  check('the run state mutation carries no gene-category override', !mutation.category_override, JSON.stringify(mutation.category_override));
-  const triggerSignals = Array.isArray(mutation.trigger_signals) ? mutation.trigger_signals : [];
-  check(
-    'the run state mutation carries no category-alignment trigger',
-    !triggerSignals.some(function (s) { return String(s).indexOf('align:mutation_category_') === 0; }),
-    triggerSignals.join(',')
-  );
+  // [Cycle #0150] The two checks that used to live here -- "the run state
+  // mutation carries no gene-category override" and "... no category-alignment
+  // trigger" -- asserted the PATCHED contract against a run state that was
+  // written by the PRE-patch builder (the Brain runs before the patch) and
+  // that every "node index.js run" overwrites. That is exactly the
+  // frozen-snapshot trap that broke cycle #0147: the gate failed on correct
+  // data and could only be satisfied by re-running the Brain. The contract is
+  // now proven DETERMINISTICALLY in-process (section 6); the live state is
+  // only required to stay snapshot-independent, i.e. to name no boilerplate
+  // gene as its work item (checked above).
 } else {
   console.log('[INFO] run state not found at ' + statePath + ' -- the state checks are skipped.');
 }
+
+// 6. [Cycle #0150] An honest no-op carries NO gene alignment -- proven
+// DETERMINISTICALLY, never from the (pre-patch, overwritten) run snapshot.
+const ALIGN_PREFIX = 'align:mutation_category_';
+function hasAlignTrigger(m) {
+  return (Array.isArray(m.trigger_signals) ? m.trigger_signals : []).some(function (s) {
+    return String(s).indexOf(ALIGN_PREFIX) === 0;
+  });
+}
+
+// 6a. a boilerplate-strategy gene -> honest no-op, no alignment artefacts.
+const boilerplateNoAlign = buildMutation({
+  signals: ['external_task', 'no_actionable_signals'],
+  selectedGene: { id: 'gene_auto_c26ae3c2', category: 'optimize', strategy: BOILERPLATE_STRATEGY },
+  driftEnabled: true,
+});
+check(
+  'a boilerplate-strategy gene is planned as the honest no-op',
+  boilerplateNoAlign.target === NO_ACTIONABLE_TARGET,
+  boilerplateNoAlign.target
+);
+check(
+  'an honest no-op carries no gene-category override',
+  !boilerplateNoAlign.category_override,
+  JSON.stringify(boilerplateNoAlign.category_override)
+);
+check(
+  'an honest no-op carries no category-alignment trigger',
+  !hasAlignTrigger(boilerplateNoAlign),
+  (boilerplateNoAlign.trigger_signals || []).join(',')
+);
+
+// 6b. no gene + the no-actionable-signal marker -> the same honest no-op.
+const noGeneNoAlign = buildMutation({
+  signals: ['no_actionable_signals'],
+  selectedGene: null,
+});
+check(
+  'a no-gene cycle with no actionable signal is planned as the honest no-op',
+  noGeneNoAlign.target === NO_ACTIONABLE_TARGET,
+  noGeneNoAlign.target
+);
+check(
+  'a no-gene honest no-op carries no gene-category override',
+  !noGeneNoAlign.category_override,
+  JSON.stringify(noGeneNoAlign.category_override)
+);
+check(
+  'a no-gene honest no-op carries no category-alignment trigger',
+  !hasAlignTrigger(noGeneNoAlign),
+  (noGeneNoAlign.trigger_signals || []).join(',')
+);
+
+// 6c. a REAL work item that legitimately deviates -> the auditing is NOT
+// weakened: it still records the override and the alignment marker.
+const realDeviation = buildMutation({
+  signals: ['perf_bottleneck'],
+  selectedGene: { id: 'gene_gep_optimize_prompt_and_assets', category: 'optimize', strategy: REAL_STRATEGY },
+  driftEnabled: true,
+});
+check(
+  'a real work item with a category deviation still records the category override',
+  !!(realDeviation.category_override && realDeviation.category_override.reason === 'gene_category_alignment'),
+  JSON.stringify(realDeviation.category_override)
+);
+check(
+  'a real work item with a category deviation still records the alignment trigger',
+  hasAlignTrigger(realDeviation),
+  (realDeviation.trigger_signals || []).join(',')
+);
+check(
+  'a real work item with a category deviation still targets its gene',
+  realDeviation.target === 'gene:gene_gep_optimize_prompt_and_assets',
+  realDeviation.target
+);
 
 if (failures > 0) {
   console.error('[FAIL] validate-mutation-boilerplate-target: ' + failures + ' check(s) failed.');

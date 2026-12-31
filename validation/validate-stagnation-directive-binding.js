@@ -38,7 +38,8 @@ const os = require('os');
 
 const repoRoot = path.resolve(__dirname, '..');
 const { selectGeneAndCapsule } = require(path.join(repoRoot, 'src', 'gep', 'selector'));
-const { buildMutation } = require(path.join(repoRoot, 'src', 'gep', 'mutation'));
+const { buildMutation, NO_ACTIONABLE_TARGET } = require(path.join(repoRoot, 'src', 'gep', 'mutation'));
+const { isGenericProcessStrategy } = require(path.join(repoRoot, 'src', 'gep', 'genericStrategy'));
 
 const GENE_ID = 'gene_gep_innovate_stagnation_directive_binding';
 
@@ -252,11 +253,29 @@ if (!fs.existsSync(statePath)) {
       !!lr.selector && lr.selector.selected === lr.selected_gene_id,
       String(lr.selector && lr.selector.selected) + ' vs ' + String(lr.selected_gene_id)
     );
-    check(
-      'the mutation targets the selected gene',
-      !!lr.mutation && lr.mutation.target === 'gene:' + lr.selected_gene_id,
-      String(lr.mutation && lr.mutation.target)
+    // [Cycle #0150] The target check is CONDITIONAL on what the selected gene
+    // actually names. A gene that carries the generic process boilerplate
+    // strategy names no work item, so the honest no-op target is the
+    // complementary invariant (cycle #0149). Every other gene keeps the
+    // original check VERBATIM.
+    const selectedIsBoilerplate = !!(
+      selectedGene &&
+      selectedGene.id === lr.selected_gene_id &&
+      isGenericProcessStrategy(selectedGene.strategy)
     );
+    if (selectedIsBoilerplate) {
+      check(
+        'the mutation targets the honest no-op, not the boilerplate gene',
+        !!lr.mutation && lr.mutation.target === NO_ACTIONABLE_TARGET,
+        String(lr.mutation && lr.mutation.target)
+      );
+    } else {
+      check(
+        'the mutation targets the selected gene',
+        !!lr.mutation && lr.mutation.target === 'gene:' + lr.selected_gene_id,
+        String(lr.mutation && lr.mutation.target)
+      );
+    }
   }
 }
 

@@ -211,6 +211,27 @@ function buildMutation({
   // with a generic "improve success rate" effect.
   const boilerplateGene = !!(selectedGene && selectedGene.id && isGenericProcessStrategy(selectedGene.strategy));
   const honestNoWorkItem = noActionableSignal || boilerplateGene;
+  // [Cycle #0150] An honest no-op carries NO gene alignment. A mutation that
+  // plans NO work item cannot be aligned against a gene it does not touch: the
+  // category_override would be a phantom innovate->optimize pairing and the
+  // "align:mutation_category_*" trigger a synthetic marker instead of an
+  // observed signal.
+  //
+  // The predicate is deliberately NARROW, so the auditing of a real work item
+  // stays intact:
+  //   * no gene at all + the no-actionable-signal marker, or
+  //   * a gene that CARRYIES the generic process boilerplate strategy (an
+  //     explicit strategy array).
+  // A gene that merely omits the strategy field keeps its alignment: the
+  // ledger cannot tell whether such a gene names a work item, so its category
+  // pairing stays auditable.
+  const boilerplateStrategyGene = !!(
+    selectedGene &&
+    selectedGene.id &&
+    Array.isArray(selectedGene.strategy) &&
+    isGenericProcessStrategy(selectedGene.strategy)
+  );
+  const alignmentFreeNoOp = noActionableSignal || boilerplateStrategyGene;
   const base = {
     type: 'Mutation',
     id: `mut_${ts}`,
@@ -224,7 +245,9 @@ function buildMutation({
   };
 
   // Record the deliberate category alignment so the evolution ledger stays auditable.
-  if (resolvedCategory.override) {
+  // [Cycle #0150] An honest no-op has NO target gene, so there is no category
+  // pairing to audit and no synthetic alignment marker to record.
+  if (resolvedCategory.override && !alignmentFreeNoOp) {
     base.category_override = resolvedCategory.override;
     base.trigger_signals = uniqStrings([
       ...(base.trigger_signals || []),
@@ -256,7 +279,9 @@ function buildMutation({
   // Final consistency check: the planned mutation category must agree with the
   // category of the gene it targets. Any residual deviation (safety downgrade)
   // is recorded explicitly, never silently paired.
-  if (geneCategory && base.category !== geneCategory) {
+  // [Cycle #0150] Skipped for an honest no-op: it targets no gene, and this
+  // block can only re-add an alignment marker for a gene it does not touch.
+  if (geneCategory && base.category !== geneCategory && !alignmentFreeNoOp) {
     const priorReason = base.category_override ? String(base.category_override.reason) : null;
     // The stagnation directive already explains the deviation; do not relabel it
     // as a plain gene-category alignment.
