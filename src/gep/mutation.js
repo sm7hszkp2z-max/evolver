@@ -63,14 +63,40 @@ function hasOpportunitySignal(signals) {
 // opportunity: a signal producer reports what it observed, nothing else.
 var NO_ACTIONABLE_SIGNAL_MARKERS = ['no_actionable_signals'];
 
+// [Cycle #0151] The "nothing actionable" verdict is MARKER-based, not
+// every()-based.
+//
+// The production pipeline never produces a signal array whose ONLY element is
+// the marker: extractSignals() (src/gep/signals.js) pushes
+// 'no_actionable_signals' when the log scan observed nothing, and the Hub
+// task-claim path (src/evolve.js) then unshifts 'external_task' onto the very
+// same array. The real cycle shape is therefore
+//
+//     ['external_task','no_actionable_signals']
+//
+// and the old every()-based test called that shape ACTIONABLE. The honest
+// guard below therefore never fired in production, and the cycle was planned
+// as an invented 'innovate' work item (target 'behavior:protocol').
+//
+// Semantics: the cycle observed nothing actionable when the marker is PRESENT
+// and no signal in the set is itself actionable -- an error-ish signal
+// (log_error / errsig:*) or an opportunity signal (OPPORTUNITY_SIGNALS) still
+// wins, so a real defect or a real opportunity keeps the cycle in
+// repair/innovate.
 function hasNoActionableSignal(signals) {
   var list = Array.isArray(signals) ? signals.map(function (s) { return String(s || ''); }) : [];
   if (list.length === 0) return false;
-  return list.every(function (s) {
+  var hasMarker = list.some(function (s) {
     return NO_ACTIONABLE_SIGNAL_MARKERS.some(function (marker) {
       return s === marker || s.indexOf(marker + ':') === 0;
     });
   });
+  if (!hasMarker) return false;
+  // A real defect anywhere in the set still wins.
+  if (hasErrorishSignal(list)) return false;
+  // A real opportunity anywhere in the set still wins.
+  if (hasOpportunitySignal(list)) return false;
+  return true;
 }
 
 function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirective }) {

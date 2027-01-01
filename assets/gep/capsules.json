@@ -1203,18 +1203,18 @@
         "no_actionable_signals"
       ],
       "gene": "gene_auto_c26ae3c2",
-      "summary": "固化：gene_auto_c26ae3c2 命中信号 external_task, no_actionable_signals，变更 4 文件 / 261 行。",
+      "summary": "固化：gene_auto_c26ae3c2 命中信号 external_task, no_actionable_signals，变更 2 文件 / 165 行。",
       "confidence": 0.93,
       "blast_radius": {
-        "files": 4,
-        "lines": 261
+        "files": 2,
+        "lines": 165
       },
       "outcome": {
         "status": "success",
         "score": 0.93
       },
-      "success_streak": 11,
-      "success_reason": "Gene gene_auto_c26ae3c2 (optimize) matched signals [external_task, no_actionable_signals]. Scope: 4 file(s), 261 line(s) changed. Outcome score: 0.93. Strategy applied: Extract structured signals from logs and user instructions; Select an existing Gene by signals match (no improvisation); Estimate blast radius (files, lines) before editing and record it.",
+      "success_streak": 12,
+      "success_reason": "Gene gene_auto_c26ae3c2 (optimize) matched signals [external_task, no_actionable_signals]. Scope: 2 file(s), 165 line(s) changed. Outcome score: 0.93. Strategy applied: Extract structured signals from logs and user instructions; Select an existing Gene by signals match (no improvisation); Estimate blast radius (files, lines) before editing and record it.",
       "env_fingerprint": {
         "device_id": "c406356c3d798921841c5266a132e719",
         "node_version": "v24.24.0",
@@ -1233,7 +1233,8 @@
       "a2a": {
         "eligible_to_broadcast": true
       },
-      "content": "Gene: gene_auto_c26ae3c2 (optimize)\n\nSignals: external_task, no_actionable_signals\n\nStrategy:\n1. Extract structured signals from logs and user instructions\n2. Select an existing Gene by signals match (no improvisation)\n3. Estimate blast radius (files, lines) before editing and record it\n4. Apply smallest reversible patch\n5. Validate using declared validation steps; rollback on failure\n6. Solidify knowledge: append EvolutionEvent, update Gene/Capsule store\n\nScope: 4 file(s), 261 line(s)\n\nChanged files:\nsrc/gep/mutation.js\ntest/mutationHonestNoOpAlignment.test.js\nvalidation/validate-mutation-boilerplate-target.js\nvalidation/validate-stagnation-directive-binding.js\n\nOutcome score: 0.93",
+      "content": "Gene: gene_auto_c26ae3c2 (optimize)\n\nSignals: external_task, no_actionable_signals\n\nStrategy:\n1. Extract structured signals from logs and user instructions\n2. Select an existing Gene by signals match (no improvisation)\n3. Estimate blast radius (files, lines) before editing and record it\n4. Apply smallest reversible patch\n5. Validate using declared validation steps; rollback on failure\n6. Solidify knowledge: append EvolutionEvent, update Gene/Capsule store\n\nScope: 2 file(s), 165 line(s)\n\nChanged files:\nsrc/gep/mutation.js\nvalidation/validate-no-actionable-signal-scope.js\n\nOutcome score: 0.93",
+      "diff": "diff --git a/assets/gep/genes.json b/assets/gep/genes.json\nindex 98dd8bca..6ea67577 100644\n--- a/assets/gep/genes.json\n+++ b/assets/gep/genes.json\n@@ -315,7 +315,8 @@\n         \"node validation/validate-landed-asset-batch.js\",\n         \"node --test test/hubTelemetryOkFlag.test.js\",\n         \"node validation/validate-hub-telemetry-ok-flag.js\",\n-        \"node validation/validate-mutation-boilerplate-target.js\"\n+        \"node validation/validate-mutation-boilerplate-target.js\",\n+        \"node validation/validate-no-actionable-signal-scope.js\"\n       ],\n       \"epigenetic_marks\": [\n         {\ndiff --git a/src/gep/mutation.js b/src/gep/mutation.js\nindex 1b13164b..bac58444 100644\n--- a/src/gep/mutation.js\n+++ b/src/gep/mutation.js\n@@ -63,14 +63,40 @@ function hasOpportunitySignal(signals) {\n // opportunity: a signal producer reports what it observed, nothing else.\n var NO_ACTIONABLE_SIGNAL_MARKERS = ['no_actionable_signals'];\n \n+// [Cycle #0151] The \"nothing actionable\" verdict is MARKER-based, not\n+// every()-based.\n+//\n+// The production pipeline never produces a signal array whose ONLY element is\n+// the marker: extractSignals() (src/gep/signals.js) pushes\n+// 'no_actionable_signals' when the log scan observed nothing, and the Hub\n+// task-claim path (src/evolve.js) then unshifts 'external_task' onto the very\n+// same array. The real cycle shape is therefore\n+//\n+//     ['external_task','no_actionable_signals']\n+//\n+// and the old every()-based test called that shape ACTIONABLE. The honest\n+// guard below therefore never fired in production, and the cycle was planned\n+// as an invented 'innovate' work item (target 'behavior:protocol').\n+//\n+// Semantics: the cycle observed nothing actionable when the marker is PRESENT\n+// and no signal in the set is itself actionable -- an error-ish signal\n+// (log_error / errsig:*) or an opportunity signal (OPPORTUNITY_SIGNALS) still\n+// wins, so a real defect or a real opportunity keeps the cycle in\n+// repair/innovate.\n function hasNoActionableSignal(signals) {\n   var list = Array.isArray(signals) ? signals.map(function (s) { return String(s || ''); }) : [];\n   if (list.length === 0) return false;\n-  return list.every(function (s) {\n+  var hasMarker = list.some(function (s) {\n     return NO_ACTIONABLE_SIGNAL_MARKERS.some(function (marker) {\n       return s === marker || s.indexOf(marker + ':') === 0;\n     });\n   });\n+  if (!hasMarker) return false;\n+  // A real defect anywhere in the set still wins.\n+  if (hasErrorishSignal(list)) return false;\n+  // A real opportunity anywhere in the set still wins.\n+  if (hasOpportunitySignal(list)) return false;\n+  return true;\n }\n \n function mutationCategoryFromContext({ signals, driftEnabled, stagnationDirective }) {\n",
       "strategy": [
         "Extract structured signals from logs and user instructions",
         "Select an existing Gene by signals match (no improvisation)",
@@ -1242,7 +1243,7 @@
         "Validate using declared validation steps; rollback on failure",
         "Solidify knowledge: append EvolutionEvent, update Gene/Capsule store"
       ],
-      "asset_id": "sha256:5fd2447f501b22a59710b2703a625977c80bc0e7b167119506158baa59887164"
+      "asset_id": "sha256:9a43e175964052427d14823f0201989535f6dc19bff33d6c14c5af3ef2644ced"
     },
     {
       "type": "Capsule",
