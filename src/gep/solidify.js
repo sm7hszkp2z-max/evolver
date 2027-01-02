@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
-const { loadGenes, upsertGene, appendEventJsonl, appendCapsule, upsertCapsule, getLastEventId, appendFailedCapsule } = require('./assetStore');
+const { loadGenes, upsertGene, appendEventJsonl, updateEventJsonl, appendCapsule, upsertCapsule, getLastEventId, appendFailedCapsule } = require('./assetStore');
 const stagnationGuard = require('./stagnationGuard');
 const { computeSignalKey, memoryGraphPath } = require('./memoryGraph');
 const { computeCapsuleSuccessStreak, isCapsuleBroadcastEligible, hasPositiveBlastRadius,
@@ -25,6 +25,68 @@ const { isLlmReviewEnabled, runLlmReview } = require('./llmReview');
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+/**
+ * Build the Hub task-completion record that is stored in the EvolutionEvent
+ * meta (cycle #0152).
+ *
+ * The record is the honest answer to "was the claimed task completed?": it
+ * names the task, whether a completion was attempted, whether the Hub
+ * accepted it, the HTTP status and a machine-readable reason.
+ *
+ * @param {object} fields
+ * @returns {{task_id: (string|null), attempted: boolean, ok: boolean, status: (number|null), reason: string}}
+ */
+function buildTaskCompletionMeta(fields) {
+  const f = fields && typeof fields === 'object' ? fields : {};
+  const status = (typeof f.status === 'number' && isFinite(f.status)) ? f.status : null;
+  return {
+    task_id: (f.task_id === undefined || f.task_id === null) ? null : String(f.task_id),
+    attempted: !!f.attempted,
+    ok: !!f.ok,
+    status: status,
+    reason: f.reason ? String(f.reason) : 'unknown',
+  };
+}
+
+/**
+ * Write the completion record into the EvolutionEvent meta.
+ *
+ * Exported so the ledger write can be verified in-process, without running a
+ * whole cycle (cycle #0152).
+ *
+ * @param {object} event the EvolutionEvent
+ * @param {object} meta the completion record
+ * @returns {object} the record that was written
+ */
+function applyTaskCompletionMeta(event, meta) {
+  const record = buildTaskCompletionMeta(meta);
+  if (event && event.meta) event.meta.task_completion = Object.assign({}, record);
+  return record;
+}
+
+/**
+ * Classify the outcome of a Hub task completion.
+ *
+ * @param {object} result the {ok, status, error} record of the request
+ * @returns {{ok: boolean, status: (number|null), reason: string}}
+ */
+function summarizeTaskCompletionOutcome(result) {
+  const r = result && typeof result === 'object' ? result : {};
+  const ok = !!r.ok;
+  const status = (typeof r.status === 'number' && isFinite(r.status)) ? r.status : null;
+  let reason;
+  if (ok) {
+    reason = 'hub_accepted';
+  } else if (status !== null) {
+    reason = 'hub_rejected_' + status;
+  } else if (r.error) {
+    reason = 'error:' + String(r.error);
+  } else {
+    reason = 'hub_rejected';
+  }
+  return { ok: ok, status: status, reason: reason };
 }
 
 function clamp01(x) {
@@ -1408,6 +1470,42 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
   // LessonL: carry applied lesson IDs for Hub effectiveness adjustment
   const appliedLessons = lastRun && Array.isArray(lastRun.applied_lessons) ? lastRun.applied_lessons : [];
 
+  // --- Hub task completion bookkeeping (cycle #0152) -------------------------
+  // The completion request is started below, but its outcome is only known
+  // when the promise settles. The outcome is recorded in
+  // event.meta.task_completion and the ledger line is refreshed in place
+  // once it is known.
+  //
+  // Before this change the completion promise was neither stored nor
+  // returned, so the process.exit() in index.js killed the in-flight
+  // /a2a/task/complete request: the completion never reached the Hub and
+  // the ledger recorded nothing at all about the claimed task.
+  let taskCompletionMeta = buildTaskCompletionMeta({
+    task_id: lastRun && lastRun.active_task_id ? String(lastRun.active_task_id) : null,
+    attempted: false,
+    ok: false,
+    status: null,
+    reason: dryRun
+      ? 'not_attempted_dry_run'
+      : (!success ? 'not_attempted_cycle_failed'
+        : (lastRun && lastRun.active_task_id ? 'completion_pending' : 'not_attempted_no_active_task')),
+  });
+  function recordTaskCompletion(patch) {
+    taskCompletionMeta = buildTaskCompletionMeta(Object.assign({}, taskCompletionMeta, patch || {}));
+    applyTaskCompletionMeta(event, taskCompletionMeta);
+    return taskCompletionMeta;
+  }
+  function flushTaskCompletionToLedger() {
+    try {
+      if (!event || !event.meta) return false;
+      event.asset_id = computeAssetId(event);
+      return updateEventJsonl(event);
+    } catch (e) {
+      console.log('[TaskComplete] Ledger refresh failed (non-fatal): ' + (e && e.message ? e.message : e));
+      return false;
+    }
+  }
+
   const event = {
     type: 'EvolutionEvent',
     schema_version: SCHEMA_VERSION,
@@ -1457,6 +1555,7 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
         : null,
       blast_estimate_comparison: compareBlastEstimate(blastRadiusEstimate, blast),
       stagnation_guard: stagnationGuardVerdict,
+      task_completion: buildTaskCompletionMeta(taskCompletionMeta),
       validation_ok: validation.ok,
       validation: validation.results.map(r => ({ cmd: r.cmd, ok: r.ok })),
       validation_report: validationReport,
@@ -1918,6 +2017,10 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
   // with the produced capsule's asset_id. Runs after publish so the Hub
   // can link the task result to the published asset.
   let taskCompleteResult = null;
+  // The task-completion promise is KEPT and RETURNED (cycle #0152): the
+  // caller awaits it before process.exit(), because the exit kills an
+  // in-flight request and the completion would never reach the Hub.
+  var taskCompletePromise = null;
   if (!dryRun && success && lastRun && lastRun.active_task_id) {
     // Ethics gate (cycle #0107): never report an unsafe task as succeeded.
     // The Hub task title is re-checked here, right before the completion
@@ -1942,16 +2045,37 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
           console.log(`[WorkerPool] Atomic claim+complete for task "${lastRun.active_task_title || taskId}" with asset ${resultAssetId}`);
           const result = claimAndCompleteWorkerTask(taskId, resultAssetId);
           if (result && typeof result.then === 'function') {
-            result
+            // The promise is KEPT (cycle #0152), same reason as the bounty
+            // path: process.exit() kills an in-flight request.
+            taskCompletePromise = Promise.resolve(result)
               .then(function (r) {
-                if (r.ok) {
+                const ok = !!(r && r.ok);
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: ok,
+                  status: null,
+                  reason: ok ? 'worker_claim_complete_accepted' : 'worker_claim_complete_rejected',
+                });
+                if (ok) {
                   console.log('[WorkerPool] Claim+complete succeeded, assignment=' + r.assignment_id);
                 } else {
                   console.log('[WorkerPool] Claim+complete failed: ' + (r.error || 'unknown') + (r.assignment_id ? ' assignment=' + r.assignment_id : ''));
                 }
+                return ok;
               })
               .catch(function (err) {
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: false,
+                  status: null,
+                  reason: 'error:' + (err && err.message ? err.message : err),
+                });
                 console.log('[WorkerPool] Claim+complete error (non-fatal): ' + (err && err.message ? err.message : err));
+                return false;
+              })
+              .then(function (ok) {
+                flushTaskCompletionToLedger();
+                return ok;
               });
           }
           taskCompleteResult = { attempted: true, task_id: lastRun.active_task_id, asset_id: resultAssetId, worker: true, deferred: true };
@@ -1966,16 +2090,37 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
           console.log(`[WorkerComplete] Completing worker assignment "${workerAssignmentId}" with asset ${resultAssetId}`);
           const completed = completeWorkerTask(workerAssignmentId, resultAssetId);
           if (completed && typeof completed.then === 'function') {
-            completed
+            // The promise is KEPT (cycle #0152), same reason as the bounty
+            // path: process.exit() kills an in-flight request.
+            taskCompletePromise = Promise.resolve(completed)
               .then(function (ok) {
-                if (ok) {
+                const outcome = summarizeTaskCompletionOutcome({ ok: !!ok });
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: outcome.ok,
+                  status: outcome.status,
+                  reason: outcome.ok ? 'worker_complete_accepted' : 'worker_complete_rejected',
+                });
+                if (outcome.ok) {
                   console.log('[WorkerComplete] Worker task completed successfully on Hub.');
                 } else {
                   console.log('[WorkerComplete] Hub rejected worker completion (non-fatal).');
                 }
+                return outcome.ok;
               })
               .catch(function (err) {
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: false,
+                  status: null,
+                  reason: 'error:' + (err && err.message ? err.message : err),
+                });
                 console.log('[WorkerComplete] Failed (non-fatal): ' + (err && err.message ? err.message : err));
+                return false;
+              })
+              .then(function (ok) {
+                flushTaskCompletionToLedger();
+                return ok;
               });
           }
           taskCompleteResult = { attempted: true, task_id: lastRun.active_task_id, assignment_id: workerAssignmentId, asset_id: resultAssetId, worker: true };
@@ -1986,21 +2131,44 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
       } else {
         // Bounty task path: complete via /a2a/task/complete
         try {
-          const { completeTask } = require('./taskReceiver');
+          const { completeTaskDetailed } = require('./taskReceiver');
           const taskId = String(lastRun.active_task_id);
           console.log(`[TaskComplete] Completing task "${lastRun.active_task_title || taskId}" with asset ${resultAssetId}`);
-          const completed = completeTask(taskId, resultAssetId);
+          const completed = completeTaskDetailed(taskId, resultAssetId);
           if (completed && typeof completed.then === 'function') {
-            completed
-              .then(function (ok) {
-                if (ok) {
+            // The promise is KEPT (cycle #0152): the caller awaits it before
+            // process.exit(), so the request is no longer killed in flight.
+            // The outcome is recorded in the event meta and the ledger line
+            // is refreshed once it is known.
+            taskCompletePromise = Promise.resolve(completed)
+              .then(function (r) {
+                const outcome = summarizeTaskCompletionOutcome(r);
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: outcome.ok,
+                  status: outcome.status,
+                  reason: outcome.reason,
+                });
+                if (outcome.ok) {
                   console.log('[TaskComplete] Task completed successfully on Hub.');
                 } else {
-                  console.log('[TaskComplete] Hub rejected task completion (non-fatal).');
+                  console.log('[TaskComplete] Hub rejected task completion (non-fatal): ' + outcome.reason);
                 }
+                return outcome.ok;
               })
               .catch(function (err) {
+                recordTaskCompletion({
+                  attempted: true,
+                  ok: false,
+                  status: null,
+                  reason: 'error:' + (err && err.message ? err.message : err),
+                });
                 console.log('[TaskComplete] Failed (non-fatal): ' + (err && err.message ? err.message : err));
+                return false;
+              })
+              .then(function (ok) {
+                flushTaskCompletionToLedger();
+                return ok;
               });
           }
           taskCompleteResult = { attempted: true, task_id: taskId, asset_id: resultAssetId };
@@ -2050,11 +2218,14 @@ function solidify({ intent, summary, dryRun = false, rollbackOnFailure = true } 
       console.log('[HubReview] Error (non-fatal): ' + e.message);
     }
   }
-  return { ok: success, event, capsule, gene: geneUsed, constraintCheck, validation, validationReport, blast, publishResult, antiPatternPublishResult, taskCompleteResult, hubReviewResult, hubReviewPromise };
+  return { ok: success, event, capsule, gene: geneUsed, constraintCheck, validation, validationReport, blast, publishResult, antiPatternPublishResult, taskCompleteResult, taskCompletePromise, hubReviewResult, hubReviewPromise };
 }
 
 module.exports = {
   solidify,
+  buildTaskCompletionMeta,
+  summarizeTaskCompletionOutcome,
+  applyTaskCompletionMeta,
   computeOutcomeScore,
   isGitRepo,
   readStateForSolidify,

@@ -409,22 +409,53 @@ async function claimTask(taskId, opts) {
  * @param {string} assetId
  * @returns {boolean}
  */
-async function completeTask(taskId, assetId) {
+/**
+ * Complete a task on the Hub with the result asset ID and report the HTTP
+ * outcome.
+ *
+ * completeTask() keeps the boolean contract for the existing callers. This
+ * variant additionally exposes the HTTP status and the error, so the GEP
+ * ledger can record WHY a completion was refused (e.g. 404) instead of a
+ * bare false that no reader can interpret.
+ *
+ * @param {string} taskId
+ * @param {string} assetId
+ * @returns {Promise<{ok: boolean, status: (number|null), error: (string|null)}>}
+ */
+async function completeTaskDetailed(taskId, assetId) {
   const nodeId = getNodeId();
-  if (!nodeId || !taskId || !assetId) return false;
+  if (!nodeId || !taskId || !assetId) {
+    return { ok: false, status: null, error: 'missing_node_task_or_asset' };
+  }
 
   try {
-    const url = `${HUB_URL.replace(/\/+$/, '')}/a2a/task/complete`;
+    const url = HUB_URL.replace(/\/+$/, '') + '/a2a/task/complete';
     const res = await fetchWithRetry(url, {
       method: 'POST',
       headers: buildAuthHeaders(),
       body: JSON.stringify({ task_id: taskId, asset_id: assetId, node_id: nodeId }),
     }, { timeoutMs: 5000, label: 'hub_complete', onComplete: taskMetricRecorder('hub_complete', taskId) });
 
-    return res.ok;
-  } catch {
-    return false;
+    const status = res && typeof res.status === 'number' ? res.status : null;
+    return { ok: !!(res && res.ok), status: status, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err && typeof err.status === 'number' ? err.status : null,
+      error: err && err.message ? err.message : String(err),
+    };
   }
+}
+
+/**
+ * Complete a task on the Hub with the result asset ID.
+ * @param {string} taskId
+ * @param {string} assetId
+ * @returns {boolean}
+ */
+async function completeTask(taskId, assetId) {
+  const result = await completeTaskDetailed(taskId, assetId);
+  return !!(result && result.ok);
 }
 
 /**
@@ -549,6 +580,7 @@ module.exports = {
   scoreTask,
   claimTask,
   completeTask,
+  completeTaskDetailed,
   taskToSignals,
   classifyTaskSafety: hygiene.classifyTaskSafety,
   stripSignalPayload: hygiene.stripSignalPayload,

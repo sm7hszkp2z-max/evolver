@@ -254,6 +254,12 @@ async function main() {
       if (res && res.hubReviewPromise) {
         await res.hubReviewPromise;
       }
+      // The Hub task completion must reach the Hub: process.exit() kills an
+      // in-flight request, so the completion promise is awaited BEFORE the
+      // exit (cycle #0152).
+      if (res && res.taskCompletePromise) {
+        await res.taskCompletePromise;
+      }
       process.exit(res && res.ok ? 0 : 2);
     } catch (error) {
       console.error('[SOLIDIFY] Error:', error);
@@ -381,6 +387,12 @@ async function main() {
         if (res && res.gene) console.log(JSON.stringify(res.gene, null, 2));
         if (res && res.hubReviewPromise) {
           await res.hubReviewPromise;
+        }
+        // The Hub task completion must reach the Hub: process.exit() kills an
+        // in-flight request, so the completion promise is awaited BEFORE the
+        // exit (cycle #0152).
+        if (res && res.taskCompletePromise) {
+          await res.taskCompletePromise;
         }
         process.exit(res && res.ok ? 0 : 2);
       } catch (error) {

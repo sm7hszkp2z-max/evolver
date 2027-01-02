@@ -174,6 +174,46 @@ function appendEventJsonl(eventObj) {
   fs.appendFileSync(eventsPath(), JSON.stringify(eventObj) + '\n', 'utf8');
 }
 
+/**
+ * Refresh an event line that was ALREADY appended (same id, same file).
+ *
+ * The Hub task-completion outcome is only known after the request settles,
+ * but the EvolutionEvent is written to the ledger before the request is even
+ * started. The line is therefore rewritten in place once the outcome is
+ * known: no line is added, no line is removed and no other event is
+ * touched. The write is atomic (tmp file + rename).
+ *
+ * @param {object} eventObj the event with its updated content
+ * @returns {boolean} true when the line was found and rewritten
+ */
+function updateEventJsonl(eventObj) {
+  if (!eventObj || !eventObj.id) return false;
+  const p = eventsPath();
+  if (!fs.existsSync(p)) return false;
+  let raw = '';
+  try { raw = fs.readFileSync(p, 'utf8'); } catch (e) { return false; }
+  const lines = raw.split('\n');
+  let idx = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let parsed = null;
+    try { parsed = JSON.parse(line); } catch (e) { continue; }
+    if (parsed && parsed.id === eventObj.id) { idx = i; break; }
+  }
+  if (idx < 0) return false;
+  lines[idx] = JSON.stringify(eventObj);
+  const tmp = p + '.tmp-update';
+  try {
+    fs.writeFileSync(tmp, lines.join('\n'), 'utf8');
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    return false;
+  }
+  return true;
+}
+
 function appendCandidateJsonl(candidateObj) {
   const dir = getGepAssetsDir(); ensureDir(dir);
   fs.appendFileSync(candidatesPath(), JSON.stringify(candidateObj) + '\n', 'utf8');
@@ -300,7 +340,7 @@ function ensureAssetFiles() {
 
 module.exports = {
   loadGenes, loadCapsules, readAllEvents, getLastEventId,
-  appendEventJsonl, appendCandidateJsonl, appendExternalCandidateJsonl,
+  appendEventJsonl, updateEventJsonl, appendCandidateJsonl, appendExternalCandidateJsonl,
   readRecentCandidates, readRecentExternalCandidates,
   upsertGene, appendCapsule, upsertCapsule,
   readGenesStore,
